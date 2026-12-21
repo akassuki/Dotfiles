@@ -1,0 +1,280 @@
+#!/bin/bash
+
+set -euo pipefail
+
+# ========================================
+# 1. Shared functions
+# ========================================
+
+detect_desktop() {
+    local desktop="${XDG_CURRENT_DESKTOP:-unknown}"
+
+    printf '%s\n' "${desktop,,}"
+}
+
+detect_session() {
+    local session="${XDG_SESSION_TYPE:-unknown}"
+
+    printf '%s\n' "${session,,}"
+}
+
+is_desktop() {
+    local expected="${1,,}"
+    local identifier
+    local -a identifiers
+
+    IFS=':' read -r -a identifiers <<< "$(detect_desktop)"
+
+    for identifier in "${identifiers[@]}"; do
+        if [[ "$identifier" == "$expected" ]]; then
+            return 0
+        fi
+    done
+
+    return 1
+}
+
+close_on_focus_loss() (
+    local target_pid="$1"
+    local window_id
+    local window_pid
+    local event
+    local watcher_pid
+    local focused=false
+
+    exec 3< <(xprop -root -spy _NET_ACTIVE_WINDOW)
+    watcher_pid=$!
+
+    trap 'kill "$watcher_pid" 2>/dev/null || true' EXIT
+    trap 'exit 0' TERM INT
+
+    while IFS= read -r event <&3; do
+        window_id="${event##* }"
+
+        window_pid=$(
+            xprop -id "$window_id" _NET_WM_PID 2>/dev/null |
+                awk '{print $NF}'
+        ) || window_pid=""
+
+        if [[ "$window_pid" == "$target_pid" ]]; then
+            if [[ "$focused" == false ]]; then
+                wmctrl -i -r "$window_id" \
+                    -b add,skip_taskbar,skip_pager || true
+
+                focused=true
+            fi
+        elif [[ "$focused" == true ]]; then
+            kill "$target_pid" 2>/dev/null || true
+            break
+        fi
+    done
+)
+
+show_menu() {
+    local rofi_pid
+    local monitor_pid
+
+    rofi -x11 -normal-window "$@" <&0 &
+
+    rofi_pid=$!
+
+    close_on_focus_loss "$rofi_pid" &
+    monitor_pid=$!
+
+    wait "$rofi_pid" || true
+
+    kill "$monitor_pid" 2>/dev/null || true
+    wait "$monitor_pid" 2>/dev/null || true
+}
+
+
+# ========================================
+# 2. Custom actions
+# ========================================
+
+browser_menu() {
+    show_menu \
+        -show drun \
+        -drun-categories WebBrowser \
+        -drun-disable-startup-notification \
+        -p "Browser"
+}
+
+clipboard_history() {
+    python3 - <<'PY'
+import subprocess
+
+from gi.repository import Gio, GLib
+
+bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+
+
+def call(method, parameters=None):
+    return bus.call_sync(
+        "org.gnome.Shell",
+        "/org/dotfiles/clipboard_backend",
+        "org.dotfiles.ClipboardBackend",
+        method,
+        parameters,
+        None,
+        Gio.DBusCallFlags.NONE,
+        3000,
+        None
+    )
+
+
+history = call("GetHistory").unpack()[0]
+
+if not history:
+    raise SystemExit(0)
+
+index_width = len(str(len(history)))
+
+previews = [
+    f"{index:>{index_width}}    {preview}"
+    for index, (_, preview) in enumerate(history, start=1)
+]
+
+result = subprocess.run(
+    [
+        "bash",
+        "-c",
+        'exec "$HOME/.local/bin/custom_actions" clipboard_menu'
+    ],
+    input="\n".join(previews) + "\n",
+    stdout=subprocess.PIPE,
+    text=True
+)
+
+if result.returncode != 0:
+    raise SystemExit(0)
+
+selected = result.stdout.strip()
+
+if not selected.isdigit():
+    raise SystemExit(0)
+
+index = int(selected)
+
+if not 0 <= index < len(history):
+    raise SystemExit(0)
+
+entry_id = history[index][0]
+
+success = call(
+    "CopyEntry",
+    GLib.Variant("(u)", (entry_id,))
+).unpack()[0]
+
+if not success:
+    raise SystemExit("Clipboard entry no longer exists")
+PY
+}
+
+clipboard_menu() {
+    show_menu \
+        -dmenu \
+        -i \
+        -no-custom \
+        -format i \
+        -p "Clipboard" \
+        -theme-str '
+            window {
+                width: 680px;
+            }
+
+            listview {
+                lines: 10;
+            }
+
+            entry {
+                placeholder: "Search clipboard...";
+            }
+
+            element {
+                children: [element-text];
+            }
+
+            element-text {
+                font: "Monospace 12";
+            }
+        '
+}
+
+keybindings_help() {
+    local shortcuts
+
+    shortcuts=$(cat <<'EOF'
+{{- range $group, $actions := .keybindings }}
+{{- range $action, $config := $actions }}
+{{- $keys := list }}
+{{- range $modifier := $config.modifiers }}
+{{- $keys = append $keys (title $modifier) }}
+{{- end }}
+{{- $keys = append $keys (title $config.key) }}
+{{ printf "%-30s %s" (title (replace "_" " " $action)) (join " + " $keys) }}
+{{- end }}
+{{- end }}
+EOF
+    )
+
+    printf '%s\n' "$shortcuts" |
+        show_menu \
+            -dmenu \
+            -i \
+            -no-custom \
+            -p "Keybindings" \
+            -theme-str '
+                window {
+                    width: 680px;
+                }
+
+                listview {
+                    lines: 10;
+                }
+
+                entry {
+                    placeholder: "Search shortcuts...";
+                }
+
+                element {
+                    children: [element-text];
+                }
+
+                element-text {
+                    font: "Monospace 12";
+                }
+            ' > /dev/null
+}
+
+
+# ========================================
+# 3. Action dispatcher
+# ========================================
+
+declare -A actions=(
+    [browser_menu]="browser_menu"
+    [clipboard_history]="clipboard_history"
+    [clipboard_menu]="clipboard_menu"
+    [keybindings_help]="keybindings_help"
+)
+
+main() {
+    local action="${1:-}"
+
+    if [[ -z "$action" ]]; then
+        echo "[ERROR] No action specified" >&2
+        return 1
+    fi
+
+    if [[ -z "${actions[$action]:-}" ]]; then
+        echo "[ERROR] Unknown action: $action" >&2
+        return 1
+    fi
+
+    shift
+
+    "${actions[$action]}" "$@"
+}
+
+main "$@"

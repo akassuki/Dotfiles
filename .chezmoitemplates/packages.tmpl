@@ -1,0 +1,765 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+{{ $os := .chezmoi.osRelease.id }}
+
+{{ if not (hasKey .platforms $os) }}
+    {{ fail (printf "Unsupported OS: %s" $os) }}
+{{ end }}
+
+{{ $platform := index .platforms $os }}
+
+# ==================================================
+# Platform configuration
+# ==================================================
+
+os={{ $os | squote }}
+desktop=""
+architecture="$(uname -m)"
+
+supported_desktops=(
+{{ range $platform.desktop }}
+    {{ . | squote }}
+{{ end }}
+)
+
+# ==================================================
+# Package manager configuration
+# ==================================================
+
+package_managers=(
+{{ range $index, $manager := $platform.package_managers }}
+    {{ $index }}
+{{ end }}
+)
+
+{{ range $index, $manager := $platform.package_managers }}
+
+manager_{{ $index }}_name={{ $manager.name | squote }}
+manager_{{ $index }}_executable={{ $manager.executable | squote }}
+
+manager_{{ $index }}_archive={{ default "" (get $manager "archive") | squote }}
+manager_{{ $index }}_source_repository={{ default "" (get $manager "source_repository") | squote }}
+
+{{ range $field := list
+    "check"
+    "install"
+    "installed_version"
+    "available_versions"
+    "install_version"
+    "update_version"
+}}
+
+manager_{{ $index }}_{{ $field }}=(
+{{ range (default (list) (get $manager $field)) }}
+    {{ . | squote }}
+{{ end }}
+)
+
+{{ end }}
+{{ end }}
+
+# ==================================================
+# Logging
+# ==================================================
+
+log_info() {
+    printf '[INFO] %s\n' "$*"
+}
+
+log_skip() {
+    printf '[SKIP] %s\n' "$*"
+}
+
+log_warn() {
+    printf '[WARN] %s\n' "$*" >&2
+}
+
+log_error() {
+    printf '[ERROR] %s\n' "$*" >&2
+}
+
+log_success() {
+    printf '[SUCCESS] %s\n' "$*"
+}
+
+# ==================================================
+# Platform detection
+# ==================================================
+
+detect_platform() {
+    local current="${XDG_CURRENT_DESKTOP:-}"
+    local identifier
+    local supported
+    local -a identifiers=()
+
+    IFS=':' read -r -a identifiers <<< "${current,,}"
+
+    for identifier in "${identifiers[@]}"; do
+        for supported in "${supported_desktops[@]}"; do
+
+            if [[ "$identifier" == "$supported" ]]; then
+                desktop="$supported"
+                return 0
+            fi
+
+        done
+    done
+
+    log_error "Unsupported desktop: $current"
+
+    return 1
+}
+
+is_supported_desktop() {
+    local supported
+
+    if [[ "$#" -eq 0 ]]; then
+        return 0
+    fi
+
+    for supported in "$@"; do
+
+        if [[ "$desktop" == "$supported" ]]; then
+            return 0
+        fi
+
+    done
+
+    return 1
+}
+
+# ==================================================
+# Shared functions
+# ==================================================
+
+is_executable_available() {
+    command -v "$1" >/dev/null 2>&1
+}
+
+is_manager_available() {
+    local manager="$1"
+
+    local -n executable="manager_${manager}_executable"
+
+    is_executable_available "$executable"
+}
+
+run_command() {
+    local package="$1"
+    local version="$2"
+    local target="$3"
+
+    shift 3
+
+    local argument
+    local -a command=()
+
+    if [[ "$#" -eq 0 ]]; then
+        return 1
+    fi
+
+    for argument in "$@"; do
+
+        argument="${argument//\{package\}/$package}"
+        argument="${argument//\{version\}/$version}"
+        argument="${argument//\{target\}/$target}"
+
+        command+=("$argument")
+
+    done
+
+    "${command[@]}"
+}
+
+is_package_available() {
+    local manager="$1"
+    local package="$2"
+
+    local -n check_command="manager_${manager}_check"
+
+    run_command \
+        "$package" \
+        "" \
+        "" \
+        "${check_command[@]}" \
+        >/dev/null 2>&1
+}
+
+# ==================================================
+# Installed version parsers
+# ==================================================
+
+parse_apt_version() {
+    local output="$1"
+
+    printf '%s\n' "$output"
+}
+
+parse_snap_version() {
+    local output="$1"
+
+    awk 'NR == 2 {print $2}' <<< "$output"
+}
+
+parse_arch_version() {
+    local output="$1"
+
+    awk 'NR == 1 {print $2}' <<< "$output"
+}
+
+parse_flatpak_version() {
+    local output="$1"
+
+    printf '%s\n' "$output" | awk '
+        /^[[:space:]]*Version:/ {
+            sub(/^[[:space:]]*Version:[[:space:]]*/, "")
+            print
+            exit
+        }
+    '
+}
+
+declare -A version_parsers=(
+    [apt]="parse_apt_version"
+    [snap]="parse_snap_version"
+    [pacman]="parse_arch_version"
+    [yay]="parse_arch_version"
+    [paru]="parse_arch_version"
+    [flatpak]="parse_flatpak_version"
+)
+
+get_installed_version() {
+    local manager="$1"
+    local package="$2"
+
+    local -n manager_name="manager_${manager}_name"
+    local -n version_command="manager_${manager}_installed_version"
+
+    local parser="${version_parsers[$manager_name]:-}"
+    local output
+    local version
+
+    if [[ -z "$parser" ]]; then
+        return 1
+    fi
+
+    if ! output=$(
+        run_command \
+            "$package" \
+            "" \
+            "" \
+            "${version_command[@]}" 2>/dev/null
+    ); then
+        return 1
+    fi
+
+    version=$("$parser" "$output") || return 1
+
+    if [[ -z "$version" ]]; then
+        return 1
+    fi
+
+    printf '%s\n' "$version"
+}
+
+# ==================================================
+# Version resolvers
+# ==================================================
+
+resolve_apt_version() {
+    local manager="$1"
+    local package="$2"
+    local version="$3"
+
+    local -n available_command="manager_${manager}_available_versions"
+
+    local output
+
+    output=$(
+        run_command \
+            "$package" \
+            "$version" \
+            "" \
+            "${available_command[@]}" 2>/dev/null
+    ) || return 1
+
+    awk -F '|' -v required="$version" '
+        {
+            gsub(/^[ \t]+|[ \t]+$/, "", $2)
+
+            if ($2 == required) {
+                print $2
+                found = 1
+                exit
+            }
+        }
+
+        END {
+            if (!found)
+                exit 1
+        }
+    ' <<< "$output"
+}
+
+resolve_snap_version() {
+    local manager="$1"
+    local package="$2"
+    local version="$3"
+
+    local -n available_command="manager_${manager}_available_versions"
+
+    local output
+
+    output=$(
+        run_command \
+            "$package" \
+            "$version" \
+            "" \
+            "${available_command[@]}" 2>/dev/null
+    ) || return 1
+
+    awk -v required="$version" '
+        /^channels:/ {
+            channels = 1
+            next
+        }
+
+        channels && $2 == required {
+            for (i = 3; i <= NF; i++) {
+                if ($i ~ /^\([0-9]+\)$/) {
+                    revision = $i
+
+                    gsub(/[()]/, "", revision)
+
+                    print revision
+                    found = 1
+                    exit
+                }
+            }
+        }
+
+        END {
+            if (!found)
+                exit 1
+        }
+    ' <<< "$output"
+}
+
+resolve_arch_version() {
+    local manager="$1"
+    local package="$2"
+    local version="$3"
+
+    local -n archive="manager_${manager}_archive"
+
+    local base_url
+    local archive_version
+    local extension
+    local arch
+    local target
+
+    if [[ -z "$archive" ]]; then
+        return 1
+    fi
+
+    if ! is_executable_available curl; then
+        return 1
+    fi
+
+    archive_version="${version#*:}"
+
+    base_url="${archive%/}/${package:0:1}/${package}"
+
+    for arch in "$architecture" any; do
+        for extension in pkg.tar.zst pkg.tar.xz; do
+
+            target="${base_url}/${package}-${archive_version}-${arch}.${extension}"
+
+            if curl \
+                --fail \
+                --silent \
+                --location \
+                --head \
+                "$target" >/dev/null 2>&1; then
+
+                printf '%s\n' "$target"
+
+                return 0
+            fi
+
+        done
+    done
+
+    return 1
+}
+
+resolve_flatpak_version() {
+    # Historical version resolution is not supported.
+    # Fall back to the latest available version.
+
+    return 1
+}
+
+declare -A version_resolvers=(
+    [apt]="resolve_apt_version"
+    [snap]="resolve_snap_version"
+    [pacman]="resolve_arch_version"
+    [yay]="resolve_arch_version"
+    [paru]="resolve_arch_version"
+    [flatpak]="resolve_flatpak_version"
+)
+
+resolve_version() {
+    local manager="$1"
+    local package="$2"
+    local version="$3"
+
+    local -n manager_name="manager_${manager}_name"
+
+    local resolver="${version_resolvers[$manager_name]:-}"
+
+    if [[ -z "$resolver" ]]; then
+        return 1
+    fi
+
+    "$resolver" \
+        "$manager" \
+        "$package" \
+        "$version"
+}
+
+# ==================================================
+# Installation functions
+# ==================================================
+
+install_latest() {
+    local manager="$1"
+    local package="$2"
+
+    local -n install_command="manager_${manager}_install"
+
+    run_command \
+        "$package" \
+        "" \
+        "" \
+        "${install_command[@]}"
+}
+
+install_version() {
+    local manager="$1"
+    local package="$2"
+    local version="$3"
+    local target="$4"
+
+    local -n install_command="manager_${manager}_install_version"
+    local -n update_command="manager_${manager}_update_version"
+
+    if [[ "${#update_command[@]}" -gt 0 ]] &&
+        get_installed_version "$manager" "$package" >/dev/null; then
+
+        run_command \
+            "$package" \
+            "$version" \
+            "$target" \
+            "${update_command[@]}"
+
+        return $?
+    fi
+
+    run_command \
+        "$package" \
+        "$version" \
+        "$target" \
+        "${install_command[@]}"
+}
+
+verify_installation() {
+    local manager="$1"
+    local package="$2"
+    local executable="$3"
+    local version="$4"
+
+    local current_version
+
+    if current_version=$(
+        get_installed_version "$manager" "$package"
+    ); then
+
+        if [[ -z "$version" ]]; then
+            return 0
+        fi
+
+        if [[ "$current_version" == "$version" ]]; then
+            return 0
+        fi
+
+        log_warn "Version mismatch: $package"
+        log_warn "Expected: $version"
+        log_warn "Actual: $current_version"
+
+        return 1
+    fi
+
+    if [[ -z "$version" ]] &&
+        is_executable_available "$executable"; then
+
+        return 0
+    fi
+
+    log_warn "Cannot verify installation: $package"
+
+    return 1
+}
+
+# ==================================================
+# Package management
+# ==================================================
+
+install_package() {
+    local name="$1"
+    local executable="$2"
+    local package="$3"
+    local version="$4"
+
+    shift 4
+
+    local manager
+    local current_version
+    local target
+    local installed_manager=""
+    local -a candidates=()
+
+    # --------------------------------------------------
+    # Check desktop compatibility
+    # --------------------------------------------------
+
+    if ! is_supported_desktop "$@"; then
+
+        log_skip "$name: unsupported desktop"
+
+        return 0
+    fi
+
+    log_info "Package: $name"
+
+    # --------------------------------------------------
+    # Detect installed package
+    # --------------------------------------------------
+
+    for manager in "${package_managers[@]}"; do
+
+        is_manager_available "$manager" || continue
+
+        if current_version=$(
+            get_installed_version "$manager" "$package"
+        ); then
+
+            installed_manager="$manager"
+
+            break
+        fi
+
+    done
+
+    # --------------------------------------------------
+    # Select installation sources
+    # --------------------------------------------------
+
+    if [[ -n "$installed_manager" ]]; then
+
+        log_info "Installed version: $current_version"
+
+        if [[ -z "$version" || "$current_version" == "$version" ]]; then
+
+            log_skip "$name: already satisfies configuration"
+
+            return 0
+        fi
+
+        candidates=("$installed_manager")
+
+    elif is_executable_available "$executable"; then
+
+        if [[ -n "$version" ]]; then
+
+            log_warn "$name: installed source unknown"
+            log_skip "$name: keeping existing executable"
+
+        else
+
+            log_skip "$name: already installed"
+
+        fi
+
+        return 0
+
+    else
+
+        candidates=("${package_managers[@]}")
+
+    fi
+
+    # --------------------------------------------------
+    # Attempt requested version
+    # --------------------------------------------------
+
+    if [[ -n "$version" ]]; then
+
+        log_info "Required version: $version"
+
+        for manager in "${candidates[@]}"; do
+
+            is_manager_available "$manager" || continue
+
+            local -n manager_name="manager_${manager}_name"
+
+            log_info "Resolving $package version $version via $manager_name"
+
+            if ! target=$(
+                resolve_version "$manager" "$package" "$version"
+            ); then
+
+                log_warn "$manager_name: requested version unavailable or unsupported"
+
+                continue
+            fi
+
+            log_info "Installing $name version $version via $manager_name"
+
+            if install_version \
+                "$manager" \
+                "$package" \
+                "$version" \
+                "$target" &&
+
+                verify_installation \
+                    "$manager" \
+                    "$package" \
+                    "$executable" \
+                    "$version"; then
+
+                log_success "$name installed via $manager_name"
+
+                return 0
+            fi
+
+            log_warn "$name: requested version installation failed"
+
+            # Keep the attempted source to avoid
+            # installing duplicate packages.
+
+            candidates=("$manager")
+
+            break
+
+        done
+
+        log_warn "$name: falling back to latest available version"
+
+    fi
+
+    # --------------------------------------------------
+    # Install latest available version
+    # --------------------------------------------------
+
+    for manager in "${candidates[@]}"; do
+
+        is_manager_available "$manager" || continue
+
+        local -n manager_name="manager_${manager}_name"
+
+        if ! is_package_available "$manager" "$package"; then
+
+            log_skip "$manager_name: package unavailable or check failed"
+
+            continue
+        fi
+
+        log_info "Installing latest $name via $manager_name"
+
+        if install_latest \
+            "$manager" \
+            "$package" &&
+
+            verify_installation \
+                "$manager" \
+                "$package" \
+                "$executable" \
+                ""; then
+
+            if current_version=$(
+                get_installed_version "$manager" "$package"
+            ); then
+
+                log_info "Installed version: $current_version"
+
+            fi
+
+            log_success "$name installed via $manager_name"
+
+            return 0
+        fi
+
+        log_warn "$name: latest installation or verification failed"
+        log_skip "$name: skipping package"
+
+        return 0
+
+    done
+
+    # --------------------------------------------------
+    # No suitable installation source
+    # --------------------------------------------------
+
+    log_warn "$name: no suitable installation source"
+    log_skip "$name: skipping package"
+
+    return 0
+}
+
+# ==================================================
+# Package configuration
+# ==================================================
+
+install_packages() {
+
+{{ range $name, $config := $platform.packages }}
+
+    install_package \
+        {{ $name | squote }} \
+        {{ $config.executable | squote }} \
+        {{ $config.package | squote }} \
+        {{ default "" (get $config "version") | squote }}{{ range (default (list) (get $config "desktop")) }} \
+        {{ . | squote }}{{ end }}
+
+{{ end }}
+
+    return 0
+}
+
+# ==================================================
+# Main
+# ==================================================
+
+main() {
+    export LC_ALL=C
+
+    detect_platform
+
+    log_info "OS: $os"
+    log_info "Desktop: $desktop"
+    log_info "Architecture: $architecture"
+
+    echo "========================================"
+
+    install_packages
+
+    echo "========================================"
+
+    log_info "Package processing completed"
+    log_info "Review any warnings above"
+}
+
+main "$@"

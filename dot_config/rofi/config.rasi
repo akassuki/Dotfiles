@@ -1,0 +1,152 @@
+configuration {
+    show-icons: true;
+    display-drun: "Browser";
+    drun-display-format: "{name}";
+}
+
+/* ========================================
+   1. Global theme
+   ======================================== */
+
+* {
+    font: "Sans 13";
+
+    bg: rgba(20, 20, 25, 0.65);
+    bg-alt: rgba(255, 255, 255, 0.12);
+
+    fg: #ffffff;
+    accent: #ffffff;
+    muted: #d1d1d6;
+
+    outline: rgba(255, 255, 255, 0.30);
+    selected-bg: rgba(255, 255, 255, 0.22);
+
+    background-color: transparent;
+    text-color: @fg;
+}
+
+/* ========================================
+   2. Window
+   ======================================== */
+
+window {
+    transparency: "real";
+
+    width: 480px;
+    location: center;
+    anchor: center;
+
+    background-color: @bg;
+
+    border: 1px;
+    border-color: @outline;
+    border-radius: 22px;
+
+    padding: 18px;
+}
+
+/* ========================================
+   3. Main container
+   ======================================== */
+
+mainbox {
+    spacing: 14px;
+
+    children: [
+        inputbar,
+        listview
+    ];
+}
+
+/* ========================================
+   4. Search bar
+   ======================================== */
+
+inputbar {
+    padding: 14px;
+    spacing: 12px;
+
+    background-color: @bg-alt;
+    border-radius: 12px;
+
+    children: [
+        prompt,
+        entry
+    ];
+}
+
+prompt {
+    text-color: @accent;
+}
+
+entry {
+    text-color: @fg;
+
+    placeholder: "Search...";
+    placeholder-color: @muted;
+}
+
+/* ========================================
+   5. Application list
+   ======================================== */
+
+listview {
+    lines: 6;
+    columns: 1;
+
+    fixed-height: false;
+    dynamic: true;
+
+    scrollbar: false;
+    spacing: 6px;
+}
+
+/* ========================================
+   6. Application item
+   ======================================== */
+
+element {
+    padding: 12px;
+    spacing: 14px;
+
+    border-radius: 12px;
+
+    background-color: transparent;
+    text-color: @fg;
+}
+
+element normal.normal {
+    background-color: transparent;
+    text-color: @fg;
+}
+
+element alternate.normal {
+    background-color: transparent;
+    text-color: @fg;
+}
+
+element selected.normal {
+    background-color: @selected-bg;
+    text-color: #ffffff;
+}
+
+/* ========================================
+   7. Application icon
+   ======================================== */
+
+element-icon {
+    size: 36px;
+
+    background-color: transparent;
+}
+
+/* ========================================
+   8. Application text
+   ======================================== */
+
+element-text {
+    vertical-align: 0.5;
+
+    background-color: transparent;
+    text-color: inherit;
+}

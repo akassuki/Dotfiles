@@ -1,0 +1,116 @@
+version: 1
+
+keybindings:
+
+  # ========================================
+  # Shell
+  # ========================================
+
+  shell:
+
+    screenshot:
+      modifiers: [super, shift]
+      key: s
+
+    application_menu:
+      modifiers: [super]
+      key: m
+
+    application_search:
+      modifiers: [super]
+      key: enter
+
+    notification_center:
+      modifiers: [super]
+      key: v
+
+    quick_settings:
+      modifiers: [super]
+      key: n
+
+  # ========================================
+  # Window Manager
+  # ========================================
+
+  windows:
+
+    switch_windows:
+      modifiers: [alt]
+      key: tab
+   
+    switch_applications:
+      modifiers: [super]
+      key: tab
+
+    show_desktop:
+      modifiers: [super]
+      key: d
+
+    switch_input_source:
+      modifiers: [super]
+      key: space
+
+    close_window:
+      modifiers: [super]
+      key: escape
+
+  # ========================================
+  # Media, Applications and System
+  # ========================================
+
+  media:
+
+    file_manager:
+      modifiers: [super]
+      key: e
+
+    lock_screen:
+      modifiers: [super]
+      key: l
+
+    display_switch:
+      modifiers: [super]
+      key: p
+
+    system_settings:
+      modifiers: [super, shift]
+      key: n
+
+    terminal:
+      modifiers: [alt, ctrl]
+      key: t
+
+  # ========================================
+  # Advanced
+  # ========================================
+
+  advanced: {}
+
+  # ========================================
+  # Custom
+  # ========================================
+
+  custom:
+
+    browser_menu:
+      modifiers: [super]
+      key: b
+
+    clipboard_history:
+      modifiers: [super]
+      key: c
+      max_total_size: 73400320 
+
+    keybindings_help:
+      modifiers: [super]
+      key: h
+
+  # ========================================
+  # Terminal
+  # ========================================
+
+  terminal:
+
+    new_terminal_tab:
+      modifiers: [ctrl, shift]
+      key: t

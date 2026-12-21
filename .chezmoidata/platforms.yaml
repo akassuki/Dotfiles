@@ -1,0 +1,97 @@
+platforms:
+  ubuntu:
+    desktop:
+      - gnome
+
+    package_managers:
+      - name: apt
+        executable: apt-get
+        check: [apt-cache, show, "{package}"]
+        install: [sudo, apt-get, install, "-y", "{package}"]
+        installed_version: [dpkg-query, "-W", "-f=${Version}", "{package}"]
+        available_versions: [apt-cache, madison, "{package}"]
+        install_version: [sudo, apt-get, install, "-y", "--allow-downgrades", "{package}={target}"]
+
+      - name: snap
+        executable: snap
+        check: [snap, info, "{package}"]
+        install: [sudo, snap, install, "{package}"]
+        installed_version: [snap, list, "{package}"]
+        available_versions: [snap, info, "{package}"]
+        install_version: [sudo, snap, install, "{package}", "--revision={target}"]
+        update_version: [sudo, snap, refresh, "{package}", "--revision={target}"]
+
+      - name: flatpak
+        executable: flatpak
+        check: [flatpak, remote-info, "--user", flathub, "{package}"]
+        install: [flatpak, install, "--user", "-y", flathub, "{package}"]
+        installed_version: [flatpak, info, "--user", "{package}"]
+        available_versions: [flatpak, remote-info, "--user", "--log", flathub, "{package}"]
+        install_version: [flatpak, update, "--user", "-y", "--commit={target}", "{package}"]
+
+    packages:
+      rofi:
+        executable: rofi
+        package: rofi
+        version: "2.0.0-0.2"
+      
+      wmctrl:
+        executable: wmctrl 
+        package: wmctrl
+        version: null
+
+
+  arch:
+    desktop:
+      - hyprland
+      - sway
+
+    package_managers:
+      - name: pacman
+        executable: pacman
+        check: [pacman, "-Si", "{package}"]
+        install: [sudo, pacman, "-S", "--needed", "{package}"]
+        installed_version: [pacman, "-Q", "{package}"]
+        available_versions: [pacman, "-Si", "{package}"]
+        archive: "https://archive.archlinux.org/packages/"
+        install_version: [sudo, pacman, "-U", "{target}"]
+
+      - name: yay
+        executable: yay
+        check: [yay, "-Si", "{package}"]
+        install: [yay, "-S", "--needed", "{package}"]
+        installed_version: [pacman, "-Q", "{package}"]
+        available_versions: [yay, "-Si", "{package}"]
+        archive: "https://archive.archlinux.org/packages/"
+        source_repository: "https://aur.archlinux.org/"
+        install_version: [sudo, pacman, "-U", "{target}"]
+
+      - name: paru
+        executable: paru
+        check: [paru, "-Si", "{package}"]
+        install: [paru, "-S", "--needed", "{package}"]
+        installed_version: [pacman, "-Q", "{package}"]
+        available_versions: [paru, "-Si", "{package}"]
+        archive: "https://archive.archlinux.org/packages/"
+        source_repository: "https://aur.archlinux.org/"
+        install_version: [sudo, pacman, "-U", "{target}"]
+
+      - name: flatpak
+        executable: flatpak
+        check: [flatpak, remote-info, "--user", flathub, "{package}"]
+        install: [flatpak, install, "--user", "-y", flathub, "{package}"]
+        installed_version: [flatpak, info, "--user", "--show-version", "{package}"]
+        available_versions: [flatpak, remote-info, "--user", "--log", flathub, "{package}"]
+        install_version: [flatpak, update, "--user", "-y", "--commit={target}", "{package}"]
+
+    packages:
+      rofi:
+        executable: rofi
+        package: rofi
+        version: null
+
+      hyprpaper:
+        executable: hyprpaper
+        package: hyprpaper
+        version: null
+        desktop: [hyprland]

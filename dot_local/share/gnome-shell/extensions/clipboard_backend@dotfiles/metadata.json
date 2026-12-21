@@ -1,0 +1,7 @@
+{
+    "name": "Clipboard Backend",
+    "description": "Lightweight clipboard history backend",
+    "uuid": "clipboard_backend@dotfiles",
+    "shell-version": ["50"],
+    "version": 1
+}

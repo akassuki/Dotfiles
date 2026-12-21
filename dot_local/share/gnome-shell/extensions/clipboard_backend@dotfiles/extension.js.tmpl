@@ -1,0 +1,389 @@
+import Gio from 'gi://Gio';
+import Meta from 'gi://Meta';
+import St from 'gi://St';
+
+import { Extension } from
+    'resource:///org/gnome/shell/extensions/extension.js';
+
+
+// ========================================
+// 1. Configuration
+// ========================================
+
+const max_total_size =
+    {{ .keybindings.custom.clipboard_history.max_total_size }};
+
+const id_size = Uint32Array.BYTES_PER_ELEMENT;
+const length_size = Uint32Array.BYTES_PER_ELEMENT;
+
+const id_offset = 0;
+const length_offset = id_offset + id_size;
+const header_size = id_size + length_size;
+
+const preview_length = 150;
+
+const dbus_path = '/org/dotfiles/clipboard_backend';
+
+
+// ========================================
+// 2. D-Bus interface
+// ========================================
+
+const dbus_interface = `
+<node>
+    <interface name="org.dotfiles.ClipboardBackend">
+
+        <method name="GetHistory">
+            <arg type="a(us)" direction="out"/>
+        </method>
+
+        <method name="CopyEntry">
+            <arg type="u" direction="in"/>
+            <arg type="b" direction="out"/>
+        </method>
+
+        <method name="ClearHistory"/>
+
+        <method name="GetStats">
+            <arg name="entries" type="u" direction="out"/>
+            <arg name="used_size" type="u" direction="out"/>
+            <arg name="max_size" type="u" direction="out"/>
+        </method>
+
+    </interface>
+</node>
+`;
+
+
+// ========================================
+// 3. Clipboard backend
+// ========================================
+
+export default class ClipboardBackend extends Extension {
+
+    // ====================================
+    // 3.1. Lifecycle
+    // ====================================
+
+    enable() {
+        this._history = [];
+        this._used_size = 0;
+        this._next_id = 1;
+
+        this._encoder = new TextEncoder();
+        this._decoder = new TextDecoder();
+
+        this._selection = global.display.get_selection();
+        this._clipboard = St.Clipboard.get_default();
+
+        this._active = true;
+        this._generation = (this._generation ?? 0) + 1;
+
+        this._selection_id = this._selection.connect(
+            'owner-changed',
+            (_selection, selection_type) => {
+                if (
+                    selection_type !==
+                    Meta.SelectionType.SELECTION_CLIPBOARD
+                )
+                    return;
+
+                this._capture_clipboard();
+            }
+        );
+
+        this._dbus_object = Gio.DBusExportedObject.wrapJSObject(
+            dbus_interface,
+            this
+        );
+
+        this._dbus_object.export(
+            Gio.DBus.session,
+            dbus_path
+        );
+    }
+
+    disable() {
+        this._active = false;
+        this._generation++;
+
+        if (this._dbus_object) {
+            this._dbus_object.unexport();
+            this._dbus_object = null;
+        }
+
+        if (this._selection_id) {
+            this._selection.disconnect(this._selection_id);
+            this._selection_id = null;
+        }
+
+        this._history = [];
+        this._used_size = 0;
+
+        this._encoder = null;
+        this._decoder = null;
+
+        this._clipboard = null;
+        this._selection = null;
+    }
+
+
+    // ====================================
+    // 3.2. Binary record management
+    // ====================================
+
+    _create_record(id, data) {
+        const record = new Uint8Array(
+            header_size + data.byteLength
+        );
+
+        const view = new DataView(
+            record.buffer,
+            record.byteOffset,
+            record.byteLength
+        );
+
+        view.setUint32(id_offset, id, true);
+
+        view.setUint32(
+            length_offset,
+            data.byteLength,
+            true
+        );
+
+        record.set(data, header_size);
+
+        return record;
+    }
+
+    _get_record_id(record) {
+        const view = new DataView(
+            record.buffer,
+            record.byteOffset,
+            record.byteLength
+        );
+
+        return view.getUint32(id_offset, true);
+    }
+
+    _get_record_length(record) {
+        const view = new DataView(
+            record.buffer,
+            record.byteOffset,
+            record.byteLength
+        );
+
+        return view.getUint32(length_offset, true);
+    }
+
+    _get_record_data(record) {
+        return record.subarray(header_size);
+    }
+
+    _get_record_text(record) {
+        return this._decoder.decode(
+            this._get_record_data(record)
+        );
+    }
+
+    _get_record_preview(record) {
+        const data = this._get_record_data(record);
+
+        const preview_data = data.subarray(
+            0,
+            preview_length * 4
+        );
+
+        const preview = this._decoder.decode(preview_data)
+            .replace(/\s+/g, ' ')
+            .replace(/\0/g, '')
+            .trim();
+
+        return Array.from(preview)
+            .slice(0, preview_length)
+            .join('') || '[Whitespace]';
+    }
+
+    _allocate_id() {
+        let id;
+
+        do {
+            id = this._next_id;
+
+            this._next_id = (this._next_id + 1) >>> 0;
+
+            if (this._next_id === 0)
+                this._next_id = 1;
+
+        } while (
+            this._history.some(
+                record => this._get_record_id(record) === id
+            )
+        );
+
+        return id;
+    }
+
+
+    // ====================================
+    // 3.3. Memory management
+    // ====================================
+
+    _find_duplicate(data) {
+        return this._history.findIndex(record => {
+            if (
+                this._get_record_length(record) !==
+                data.byteLength
+            )
+                return false;
+
+            const stored_data = this._get_record_data(record);
+
+            for (let i = 0; i < data.byteLength; i++) {
+                if (stored_data[i] !== data[i])
+                    return false;
+            }
+
+            return true;
+        });
+    }
+
+    _move_to_front(index) {
+        if (index <= 0)
+            return;
+
+        const [record] = this._history.splice(index, 1);
+
+        this._history.unshift(record);
+    }
+
+    _remove_oldest_entry() {
+        const record = this._history.pop();
+
+        if (!record)
+            return false;
+
+        this._used_size -= record.byteLength;
+
+        return true;
+    }
+
+    _ensure_capacity(required_size) {
+        if (required_size > max_total_size)
+            return false;
+
+        while (
+            this._used_size + required_size >
+            max_total_size
+        ) {
+            if (!this._remove_oldest_entry())
+                return false;
+        }
+
+        return true;
+    }
+
+
+    // ====================================
+    // 3.4. Clipboard event handling
+    // ====================================
+
+    _capture_clipboard() {
+        const generation = ++this._generation;
+
+        this._clipboard.get_text(
+            St.ClipboardType.CLIPBOARD,
+            (_clipboard, text) => {
+                if (
+                    !this._active ||
+                    generation !== this._generation
+                )
+                    return;
+
+                this._store_entry(text);
+            }
+        );
+    }
+
+    _store_entry(text) {
+        if (!text)
+            return;
+
+        const data = this._encoder.encode(text);
+
+        const required_size =
+            header_size + data.byteLength;
+
+        if (required_size > max_total_size)
+            return;
+
+        const duplicate_index =
+            this._find_duplicate(data);
+
+        if (duplicate_index !== -1) {
+            this._move_to_front(duplicate_index);
+            return;
+        }
+
+        if (!this._ensure_capacity(required_size))
+            return;
+
+        const record = this._create_record(
+            this._allocate_id(),
+            data
+        );
+
+        this._history.unshift(record);
+
+        this._used_size += record.byteLength;
+    }
+
+
+    // ====================================
+    // 3.5. D-Bus methods
+    // ====================================
+
+    GetHistory() {
+        return this._history.map(record => [
+            this._get_record_id(record),
+            this._get_record_preview(record)
+        ]);
+    }
+
+    CopyEntry(id) {
+        const index = this._history.findIndex(
+            record => this._get_record_id(record) === id
+        );
+
+        if (index === -1)
+            return false;
+
+        const record = this._history[index];
+
+        const text = this._get_record_text(record);
+
+        this._move_to_front(index);
+
+        this._clipboard.set_text(
+            St.ClipboardType.CLIPBOARD,
+            text
+        );
+
+        return true;
+    }
+
+    ClearHistory() {
+        this._generation++;
+
+        this._history = [];
+        this._used_size = 0;
+    }
+
+    GetStats() {
+        return [
+            this._history.length,
+            this._used_size,
+            max_total_size
+        ];
+    }
+}

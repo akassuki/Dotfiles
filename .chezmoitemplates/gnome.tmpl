@@ -1,0 +1,590 @@
+#!/bin/bash
+
+set -e
+
+{{- $shell := "org.gnome.shell.keybindings" }}
+{{- $windows := "org.gnome.desktop.wm.keybindings" }}
+{{- $media := "org.gnome.settings-daemon.plugins.media-keys" }}
+{{- $mutter := "org.gnome.mutter.keybindings" }}
+
+{{- $mapping := dict
+    "shell.screenshot"            (list $shell "show-screenshot-ui")
+    "shell.application_menu"      (list $shell "toggle-application-view")
+    "shell.application_search"    (list $shell "toggle-overview")
+    "shell.notification_center"   (list $shell "toggle-message-tray")
+    "shell.quick_settings"        (list $shell "toggle-quick-settings")
+
+    "windows.show_desktop"        (list $windows "show-desktop")
+    "windows.switch_input_source" (list $windows "switch-input-source")
+    "windows.switch_windows"      (list $windows "switch-windows")
+    "windows.switch_applications" (list $windows "switch-applications")
+    "windows.close_window"        (list "org.gnome.desktop.wm.keybindings" "close")
+
+    "media.file_manager"          (list $media "home")
+    "media.lock_screen"            (list $media "screensaver")
+    "media.system_settings"        (list $media "control-center")
+    "media.terminal"               (list $media "terminal")
+    "media.display_switch"         (list $mutter "switch-monitor")
+}}
+
+{{- $custom_mapping := dict
+    "browser_menu"      "Browser Menu"
+    "clipboard_history" "Clipboard History"
+    "keybindings_help"  "Keybindings Help"
+}}
+
+{{- define "convert_keybinding" -}}
+
+    {{- $modifiers := dict
+        "super" "<Super>"
+        "ctrl"  "<Control>"
+        "alt"   "<Alt>"
+        "shift" "<Shift>"
+    -}}
+
+    {{- $keys := dict
+        "enter"     "Return"
+        "escape"    "Escape"
+        "space"     "space"
+        "tab"       "Tab"
+        "backspace" "BackSpace"
+        "delete"    "Delete"
+        "up"        "Up"
+        "down"      "Down"
+        "left"      "Left"
+        "right"     "Right"
+    -}}
+
+    {{- range .modifiers -}}
+        {{- index $modifiers . -}}
+    {{- end -}}
+
+    {{- if hasKey $keys .key -}}
+        {{- index $keys .key -}}
+    {{- else -}}
+        {{- .key -}}
+    {{- end -}}
+
+{{- end }}
+
+# ========================================
+# 1. GNOME keybinding mapping
+# ========================================
+
+bindings=(
+    {{- range $group, $actions := .keybindings }}
+        {{- range $action, $config := $actions }}
+            {{- $name := printf "%s.%s" $group $action }}
+            {{- if hasKey $mapping $name }}
+                {{- $target := index $mapping $name }}
+    "{{ index $target 0 }}" "{{ index $target 1 }}" "{{ template "convert_keybinding" $config }}"
+            {{- end }}
+        {{- end }}
+    {{- end }}
+)
+
+custom_bindings=(
+    {{- range $action, $config := .keybindings.custom }}
+        {{- if hasKey $custom_mapping $action }}
+    "{{ $action }}" "{{ index $custom_mapping $action }}" "{{ template "convert_keybinding" $config }}"
+        {{- end }}
+    {{- end }}
+)
+
+declare -A commands=(
+    [browser_menu]="$HOME/.local/bin/custom_actions browser_menu"
+    [clipboard_history]="$HOME/.local/bin/custom_actions clipboard_history"
+    [keybindings_help]="$HOME/.local/bin/custom_actions keybindings_help"
+)
+
+active_custom_bindings=()
+
+for ((i=0; i<${#custom_bindings[@]}; i+=3)); do
+    action="${custom_bindings[i]}"
+    name="${custom_bindings[i+1]}"
+    binding="${custom_bindings[i+2]}"
+    command="${commands[$action]:-}"
+
+    if [[ -z "$command" ]]; then
+        continue
+    fi
+
+    active_custom_bindings+=(
+        "$action"
+        "$name"
+        "$binding"
+        "$command"
+    )
+done
+
+# ========================================
+# 2. Resolve GNOME keybinding conflicts
+# ========================================
+
+resolve_conflicts() {
+    local schemas=(
+        "org.gnome.shell.keybindings"
+        "org.gnome.desktop.wm.keybindings"
+        "org.gnome.settings-daemon.plugins.media-keys"
+        "org.gnome.mutter.keybindings"
+        "org.gnome.mutter.wayland.keybindings"
+    )
+
+    /usr/bin/python3 - \
+        "${#schemas[@]}" \
+        "${#bindings[@]}" \
+        "${schemas[@]}" \
+        "${bindings[@]}" \
+        "${active_custom_bindings[@]}" <<'PY'
+import sys
+import re
+from gi.repository import Gio, GLib
+
+
+def normalize(binding):
+    aliases = {
+        "ctrl": "control",
+        "primary": "control",
+        "mod1": "alt",
+        "mod4": "super"
+    }
+
+    binding = binding.lower()
+
+    modifiers = re.findall(r"<([^>]+)>", binding)
+
+    modifiers = sorted(
+        aliases.get(m, m) for m in modifiers
+    )
+
+    key = re.sub(r"<[^>]+>", "", binding)
+
+    return tuple(modifiers), key
+
+
+# ========================================
+# Parse arguments
+# ========================================
+
+schema_count = int(sys.argv[1])
+binding_count = int(sys.argv[2])
+
+offset = 3
+
+schemas = sys.argv[offset:offset + schema_count]
+
+offset += schema_count
+
+standard_args = sys.argv[offset:offset + binding_count]
+
+offset += binding_count
+
+custom_args = sys.argv[offset:]
+
+if len(standard_args) % 3 != 0:
+    raise RuntimeError("Invalid standard keybindings")
+
+if len(custom_args) % 4 != 0:
+    raise RuntimeError("Invalid custom keybindings")
+
+
+# ========================================
+# Initialize
+# ========================================
+
+media_schema = "org.gnome.settings-daemon.plugins.media-keys"
+
+custom_schema = media_schema + ".custom-keybinding"
+
+base_path = (
+    "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/"
+)
+
+source = Gio.SettingsSchemaSource.get_default()
+
+targets = {}
+
+standard_changes = []
+custom_changes = []
+
+
+# ========================================
+# Register personal keybindings
+# ========================================
+
+def register_target(binding, target):
+
+    normalized = normalize(binding)
+
+    if not normalized[1]:
+        raise RuntimeError(f"Invalid keybinding: {binding}")
+
+    if normalized in targets:
+
+        if targets[normalized] != target:
+            raise RuntimeError(
+                f"Duplicate keybinding: {binding}\n"
+                f"  First:  {targets[normalized]}\n"
+                f"  Second: {target}"
+            )
+
+    targets[normalized] = target
+
+
+# ========================================
+# Register standard keybindings
+# ========================================
+
+for i in range(0, len(standard_args), 3):
+
+    schema, key, binding = standard_args[i:i + 3]
+
+    schema_obj = source.lookup(schema, True)
+
+    if schema_obj is None:
+        raise RuntimeError(f"Schema not found: {schema}")
+
+    if not schema_obj.has_key(key):
+        raise RuntimeError(f"Key not found: {schema}.{key}")
+
+    settings = Gio.Settings.new(schema)
+
+    if not settings.is_writable(key):
+        raise RuntimeError(f"Cannot modify: {schema}.{key}")
+
+    if settings.get_value(key).get_type_string() != "as":
+        raise RuntimeError(f"Invalid type: {schema}.{key}")
+
+    register_target(
+        binding,
+        ("standard", schema, key)
+    )
+
+
+# ========================================
+# Register custom keybindings
+# ========================================
+
+media_settings = Gio.Settings.new(media_schema)
+
+custom_paths = media_settings.get_strv("custom-keybindings")
+
+for i in range(0, len(custom_args), 4):
+
+    action, name, binding, command = custom_args[i:i + 4]
+
+    path = f"{base_path}dotfiles_{action}/"
+
+    custom = Gio.Settings.new_with_path(
+        custom_schema,
+        path
+    )
+
+    for key in ("name", "command", "binding", "enable-in-lockscreen"):
+        if not custom.is_writable(key):
+            raise RuntimeError(f"Cannot modify: {path}{key}")
+
+    if path not in custom_paths:
+        if not media_settings.is_writable("custom-keybindings"):
+            raise RuntimeError("Cannot register custom keybindings")
+
+    register_target(
+        binding,
+        ("custom", path)
+    )
+
+
+# ========================================
+# Detect standard conflicts
+# ========================================
+
+for schema in schemas:
+
+    schema_obj = source.lookup(schema, True)
+
+    if schema_obj is None:
+        continue
+
+    settings = Gio.Settings.new(schema)
+
+    for key in schema_obj.list_keys():
+
+        if key == "custom-keybindings":
+            continue
+
+        value = settings.get_value(key)
+
+        if value.get_type_string() != "as":
+            continue
+
+        current = value.unpack()
+
+        remaining = []
+
+        for binding in current:
+
+            target = targets.get(normalize(binding))
+
+            owner = ("standard", schema, key)
+
+            if target is None or target == owner:
+                remaining.append(binding)
+
+        if current == remaining:
+            continue
+
+        if not settings.is_writable(key):
+            raise RuntimeError(
+                f"Cannot modify: {schema}.{key}"
+            )
+
+        standard_changes.append(
+            (settings, schema, key, current, remaining)
+        )
+
+
+# ========================================
+# Detect custom conflicts
+# ========================================
+
+for path in custom_paths:
+
+    settings = Gio.Settings.new_with_path(
+        custom_schema,
+        path
+    )
+
+    binding = settings.get_string("binding")
+
+    if not binding:
+        continue
+
+    target = targets.get(normalize(binding))
+
+    owner = ("custom", path)
+
+    if target is None or target == owner:
+        continue
+
+    if not settings.is_writable("binding"):
+        raise RuntimeError(f"Cannot modify: {path}")
+
+    custom_changes.append(
+        (settings, path, binding)
+    )
+
+
+# ========================================
+# Apply standard conflict changes
+# ========================================
+
+for settings, schema, key, current, remaining in standard_changes:
+
+    if not settings.set_value(
+        key,
+        GLib.Variant("as", remaining)
+    ):
+        raise RuntimeError(
+            f"Cannot update: {schema}.{key}"
+        )
+
+    print(f"[CONFLICT] {schema}.{key}")
+    print(f"  Before: {current}")
+    print(f"  After:  {remaining}")
+
+
+# ========================================
+# Apply custom conflict changes
+# ========================================
+
+for settings, path, binding in custom_changes:
+
+    if not settings.set_string("binding", ""):
+        raise RuntimeError(
+            f"Cannot update: {path}"
+        )
+
+    print(f"[CUSTOM CONFLICT] {path}")
+    print(f"  Before: {binding}")
+    print("  After:  ''")
+
+
+Gio.Settings.sync()
+PY
+}
+
+# ========================================
+# 3. Apply GNOME keybindings
+# ========================================
+
+apply_keybindings() {
+
+    /usr/bin/python3 - "${bindings[@]}" <<'PY'
+import sys
+import re
+from gi.repository import Gio, GLib
+
+
+def normalize(binding):
+    aliases = {
+        "ctrl": "control",
+        "primary": "control",
+        "mod1": "alt",
+        "mod4": "super",
+    }
+
+    binding = binding.lower()
+
+    modifiers = re.findall(r"<([^>]+)>", binding)
+    modifiers = sorted(aliases.get(m, m) for m in modifiers)
+
+    key = re.sub(r"<[^>]+>", "", binding)
+
+    return tuple(modifiers), key
+
+
+args = sys.argv[1:]
+
+if not args or len(args) % 3 != 0:
+    raise RuntimeError("Invalid keybinding mapping")
+
+source = Gio.SettingsSchemaSource.get_default()
+
+for i in range(0, len(args), 3):
+
+    schema, key, binding = args[i:i + 3]
+
+    schema_obj = source.lookup(schema, True)
+
+    if schema_obj is None:
+        raise RuntimeError(f"Schema not found: {schema}")
+
+    if not schema_obj.has_key(key):
+        raise RuntimeError(f"Key not found: {schema}.{key}")
+
+    settings = Gio.Settings.new(schema)
+
+    if not settings.is_writable(key):
+        raise RuntimeError(f"Cannot modify: {schema}.{key}")
+
+    value = settings.get_value(key)
+
+    if value.get_type_string() != "as":
+        raise RuntimeError(f"Invalid type: {schema}.{key}")
+
+    current = value.unpack()
+
+    normalized = normalize(binding)
+
+    if any(normalize(b) == normalized for b in current):
+        continue
+
+    updated = [b for b in current if b]
+    updated.append(binding)
+
+    if not settings.set_value(
+        key, GLib.Variant("as", updated)
+    ):
+        raise RuntimeError(f"Cannot update: {schema}.{key}")
+
+    print(f"[APPLY] {schema}.{key}")
+    print(f"  Before: {current}")
+    print(f"  After:  {updated}")
+
+
+Gio.Settings.sync()
+PY
+}
+
+# ========================================
+# 4. Apply custom keybindings
+# ========================================
+
+apply_custom_keybindings() {
+    /usr/bin/python3 - "${active_custom_bindings[@]}" <<'PY'
+import sys
+from gi.repository import Gio
+
+media_schema = "org.gnome.settings-daemon.plugins.media-keys"
+
+custom_schema = media_schema + ".custom-keybinding"
+
+base_path = (
+    "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/"
+)
+
+args = sys.argv[1:]
+
+if len(args) % 4 != 0:
+    raise RuntimeError("Invalid custom keybinding mapping")
+
+settings = Gio.Settings.new(media_schema)
+
+paths = settings.get_strv("custom-keybindings")
+original_paths = paths.copy()
+
+for i in range(0, len(args), 4):
+
+    action, name, binding, command = args[i:i + 4]
+
+    path = f"{base_path}dotfiles_{action}/"
+
+    custom = Gio.Settings.new_with_path(
+        custom_schema,
+        path
+    )
+
+    changed = False
+
+    values = {
+        "name": name,
+        "command": command,
+        "binding": binding,
+    }
+
+    for key, value in values.items():
+
+        if custom.get_string(key) != value:
+
+            if not custom.set_string(key, value):
+                raise RuntimeError(
+                    f"Cannot update: {action}.{key}"
+                )
+
+            changed = True
+
+    if custom.get_boolean("enable-in-lockscreen"):
+
+        if not custom.set_boolean(
+            "enable-in-lockscreen", False
+        ):
+            raise RuntimeError(
+                f"Cannot update lockscreen: {action}"
+            )
+
+        changed = True
+
+    if path not in paths:
+        paths.append(path)
+        changed = True
+
+    if changed:
+        print(f"[CUSTOM] {name}: {binding}")
+
+if paths != original_paths:
+
+    if not settings.set_strv("custom-keybindings", paths):
+        raise RuntimeError("Cannot update custom keybindings")
+
+Gio.Settings.sync()
+PY
+}
+
+
+# ========================================
+# 4. Execute
+# ========================================
+
+resolve_conflicts
+apply_keybindings
+apply_custom_keybindings
