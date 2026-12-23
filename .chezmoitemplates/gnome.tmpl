@@ -579,12 +579,63 @@ if paths != original_paths:
 Gio.Settings.sync()
 PY
 }
+# ========================================
+# 5. Enable GNOME extensions
+# ========================================
+
+enable_extensions() {
+    local extensions=(
+{{- range glob (joinPath .chezmoi.sourceDir "private_dot_local/private_share/private_gnome-shell/extensions/*/metadata.json") }}
+        "{{ base (dir .) }}"
+{{- end }}
+    )
+
+    local uuid
+    local installed
+    local enabled
+
+    if ! command -v gnome-extensions >/dev/null 2>&1; then
+        echo "[WARN] gnome-extensions not available"
+        return 0
+    fi
+
+    if ! installed=$(gnome-extensions list --user); then
+        echo "[WARN] Cannot query GNOME extensions"
+        return 0
+    fi
+
+    if ! enabled=$(gnome-extensions list --user --enabled); then
+        echo "[WARN] Cannot query enabled extensions"
+        return 0
+    fi
+
+    for uuid in "${extensions[@]}"; do
+
+        if ! grep -Fxq "$uuid" <<< "$installed"; then
+            echo "[WARN] Extension not recognized: $uuid"
+            continue
+        fi
+
+        if grep -Fxq "$uuid" <<< "$enabled"; then
+            echo "[SKIP] Extension already enabled: $uuid"
+            continue
+        fi
+
+        if gnome-extensions enable "$uuid"; then
+            echo "[INFO] Extension enable requested: $uuid"
+        else
+            echo "[WARN] Cannot enable extension: $uuid"
+        fi
+
+    done
+}
 
 
 # ========================================
-# 4. Execute
+# 6. Execute
 # ========================================
 
 resolve_conflicts
 apply_keybindings
 apply_custom_keybindings
+enable_extensions

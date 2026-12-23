@@ -1,0 +1,29 @@
+README.md
+check.sh
+
+{{- $os := .chezmoi.osRelease.id }}
+{{- $desktops := splitList ":" (lower (env "XDG_CURRENT_DESKTOP")) }}
+
+{{- if hasKey .platforms $os }}
+    {{- $platform := index .platforms $os }}
+
+    {{- if hasKey $platform "ignore" }}
+        {{- $ignore := $platform.ignore }}
+
+        {{- range $path := $ignore.common }}
+{{ $path }}
+{{ $path }}/**
+        {{- end }}
+
+        {{- range $desktop := $desktops }}
+            {{- if hasKey $ignore $desktop }}
+                {{- range $path := index $ignore $desktop }}
+{{ $path }}
+{{ $path }}/**
+                {{- end }}
+            {{- end }}
+        {{- end }}
+    {{- end }}
+{{- else }}
+**
+{{- end }}

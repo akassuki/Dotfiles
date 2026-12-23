@@ -1,0 +1,13 @@
+{{- $os := .chezmoi.osRelease.id }}
+{{- $desktops := splitList ":" (lower (env "XDG_CURRENT_DESKTOP")) }}
+
+{{- if hasKey .platforms $os }}
+    {{- $platform := index .platforms $os }}
+
+    {{- range $desktop := $desktops }}
+        {{- if has $desktop $platform.desktop }}
+            {{- includeTemplate (printf "%s.tmpl" $desktop) $ }}
+            {{- break }}
+        {{- end }}
+    {{- end }}
+{{- end }}

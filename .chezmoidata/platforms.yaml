@@ -2,6 +2,12 @@ platforms:
   ubuntu:
     desktop:
       - gnome
+    
+    ignore:
+      common:
+        - .config/hypr
+        - .config/sway
+        - .config/waybar
 
     package_managers:
       - name: apt
@@ -45,6 +51,11 @@ platforms:
     desktop:
       - hyprland
       - sway
+
+    ignore:
+      common:
+        - .config/gnome
+        - .local/share/gnome-shell
 
     package_managers:
       - name: pacman
