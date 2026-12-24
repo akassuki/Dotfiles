@@ -1,0 +1,647 @@
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import Meta from 'gi://Meta';
+import Clutter from 'gi://Clutter';
+import St from 'gi://St';
+
+import * as Main from
+    'resource:///org/gnome/shell/ui/main.js';
+
+import { Extension } from
+    'resource:///org/gnome/shell/extensions/extension.js';
+
+
+const display_label_duration = 1000;
+
+const dbus_path = '/org/dotfiles/window_manager';
+
+const dbus_interface = `
+<node>
+    <interface name="org.dotfiles.WindowManager">
+        <method name="FocusDisplay">
+            <arg type="u" direction="in"/>
+            <arg type="b" direction="out"/>
+        </method>
+    </interface>
+</node>
+`;
+
+
+export default class WindowManager extends Extension {
+
+    // ========================================
+    // 1. Extension lifecycle
+    // ========================================
+
+    enable() {
+        this._display_labels = [];
+        this._display_label_timeout = 0;
+
+        this._upower = null;
+        this._dbus_object = null;
+
+        try {
+            this._upower = Gio.DBusProxy.new_for_bus_sync(
+                Gio.BusType.SYSTEM,
+                Gio.DBusProxyFlags.DO_NOT_AUTO_START,
+                null,
+                'org.freedesktop.UPower',
+                '/org/freedesktop/UPower',
+                'org.freedesktop.UPower',
+                null
+            );
+        } catch (error) {
+            console.warn(
+                `[Window Manager] UPower unavailable: ${error}`
+            );
+        }
+
+        try {
+            this._dbus_object =
+                Gio.DBusExportedObject.wrapJSObject(
+                    dbus_interface,
+                    {
+                        FocusDisplay: number =>
+                            this._focus_display(number),
+                    }
+                );
+
+            this._dbus_object.export(
+                Gio.DBus.session,
+                dbus_path
+            );
+
+            this._print_displays();
+
+        } catch (error) {
+            this.disable();
+            throw error;
+        }
+    }
+
+
+    disable() {
+        this._hide_display_labels();
+
+        if (this._dbus_object) {
+            this._dbus_object.unexport();
+            this._dbus_object = null;
+        }
+
+        this._upower = null;
+    }
+
+
+    // ========================================
+    // 2. Display detection
+    // ========================================
+
+    _is_lid_closed() {
+        if (!this._upower)
+            return false;
+
+        const value =
+            this._upower.get_cached_property(
+                'LidIsClosed'
+            );
+
+        return value?.deepUnpack() ?? false;
+    }
+
+
+    _get_displays() {
+        const monitor_manager =
+            global.backend.get_monitor_manager();
+
+        const monitors =
+            monitor_manager.get_monitors();
+
+        const lid_closed =
+            this._is_lid_closed();
+
+        const builtin_monitors = [];
+        const external_monitors = [];
+
+        for (const monitor of monitors) {
+            if (monitor.is_builtin()) {
+                if (!lid_closed)
+                    builtin_monitors.push(monitor);
+            } else {
+                external_monitors.push(monitor);
+            }
+        }
+
+        const sorted_monitors = [
+            ...builtin_monitors,
+            ...external_monitors,
+        ];
+
+        const displays = [];
+
+        let display_number = 1;
+
+        for (const monitor of sorted_monitors) {
+            const number = display_number++;
+
+            const connector =
+                monitor.get_connector();
+
+            const monitor_index =
+                monitor_manager.get_monitor_for_connector(
+                    connector
+                );
+
+            if (!monitor.is_active())
+                continue;
+
+            if (monitor_index < 0)
+                continue;
+
+            const geometry =
+                this._get_monitor_geometry(
+                    monitor_index
+                );
+
+            if (!geometry)
+                continue;
+
+            displays.push({
+                display_number: number,
+                monitor_index,
+                connector,
+
+                name: monitor.get_display_name(),
+
+                builtin: monitor.is_builtin(),
+
+                active: monitor.is_active(),
+
+                primary: monitor.is_primary(),
+
+                geometry,
+            });
+        }
+
+        return displays;
+    }
+
+
+    _get_monitor_geometry(monitor_index) {
+        if (
+            monitor_index < 0 ||
+            monitor_index >= global.display.get_n_monitors()
+        )
+            return null;
+
+        const geometry =
+            global.display.get_monitor_geometry(
+                monitor_index
+            );
+
+        return {
+            x: geometry.x,
+            y: geometry.y,
+            width: geometry.width,
+            height: geometry.height,
+        };
+    }
+
+
+    // ========================================
+    // 3. Window detection
+    // ========================================
+
+    _get_display_windows(monitor_index) {
+        const workspace =
+            global.workspace_manager.get_active_workspace();
+
+        const windows =
+            workspace.list_windows();
+
+        const valid_types = [
+            Meta.WindowType.NORMAL,
+            Meta.WindowType.DIALOG,
+            Meta.WindowType.MODAL_DIALOG,
+        ];
+
+        const display_windows = [];
+
+        for (const window of windows) {
+
+            if (window.get_monitor() !== monitor_index)
+                continue;
+
+            if (window.minimized)
+                continue;
+
+            if (!window.showing_on_its_workspace())
+                continue;
+
+            if (window.is_override_redirect())
+                continue;
+
+            if (!valid_types.includes(
+                window.get_window_type()
+            ))
+                continue;
+
+            const geometry =
+                window.get_frame_rect();
+
+            if (
+                geometry.width <= 0 ||
+                geometry.height <= 0
+            )
+                continue;
+
+            display_windows.push({
+                window,
+
+                title: window.get_title(),
+
+                monitor_index,
+
+                geometry: {
+                    x: geometry.x,
+                    y: geometry.y,
+                    width: geometry.width,
+                    height: geometry.height,
+                },
+            });
+        }
+
+        return this._sort_windows_by_rows(
+            display_windows
+        );
+    }
+
+
+    _sort_windows_by_rows(windows) {
+        const sorted_windows = [...windows].sort(
+            (a, b) =>
+                a.geometry.y - b.geometry.y ||
+                a.geometry.x - b.geometry.x ||
+                a.window.get_stable_sequence() -
+                    b.window.get_stable_sequence()
+        );
+
+        const rows = [];
+
+        for (const entry of sorted_windows) {
+            const top =
+                entry.geometry.y;
+
+            const bottom =
+                top + entry.geometry.height;
+
+            let target_row = null;
+
+            for (const row of rows) {
+
+                const overlap =
+                    Math.min(bottom, row.bottom) -
+                    Math.max(top, row.top);
+
+                if (overlap > 0) {
+                    target_row = row;
+                    break;
+                }
+            }
+
+            if (target_row) {
+                target_row.windows.push(entry);
+
+                target_row.top =
+                    Math.max(target_row.top, top);
+
+                target_row.bottom =
+                    Math.min(target_row.bottom, bottom);
+
+            } else {
+                rows.push({
+                    top,
+                    bottom,
+                    windows: [entry],
+                });
+            }
+        }
+
+        const result = [];
+
+        for (const row of rows) {
+
+            row.windows.sort(
+                (a, b) =>
+                    a.geometry.x - b.geometry.x ||
+                    a.geometry.y - b.geometry.y ||
+                    a.window.get_stable_sequence() -
+                        b.window.get_stable_sequence()
+            );
+
+            result.push(...row.windows);
+        }
+
+        return result;
+    }
+
+
+    // ========================================
+    // 4. Display identification
+    // ========================================
+
+    _show_display_labels() {
+        this._hide_display_labels();
+
+        const displays =
+            this._get_displays();
+
+        const groups = new Map();
+
+        for (const display of displays) {
+
+            if (!groups.has(display.monitor_index)) {
+                groups.set(
+                    display.monitor_index,
+                    []
+                );
+            }
+
+            groups.get(display.monitor_index).push(
+                display.display_number
+            );
+        }
+
+        const workspace =
+            global.workspace_manager.get_active_workspace();
+
+        for (const [monitor_index, numbers] of groups) {
+
+            const work_area =
+                workspace.get_work_area_for_monitor(
+                    monitor_index
+                );
+
+            const label = new St.Label({
+                text: numbers.join(' '),
+
+                style_class: 'osd-monitor-label',
+
+                reactive: false,
+
+                can_focus: false,
+            });
+
+            Main.uiGroup.add_child(label);
+
+            Main.uiGroup.set_child_above_sibling(
+                label,
+                null
+            );
+
+            label.set_position(
+                work_area.x,
+                work_area.y
+            );
+
+            this._display_labels.push(label);
+        }
+
+        if (this._display_labels.length === 0)
+            return;
+
+        this._display_label_timeout =
+            GLib.timeout_add(
+                GLib.PRIORITY_DEFAULT,
+                display_label_duration,
+
+                () => {
+                    this._display_label_timeout = 0;
+
+                    this._hide_display_labels();
+
+                    return GLib.SOURCE_REMOVE;
+                }
+            );
+    }
+
+
+    _hide_display_labels() {
+        if (this._display_label_timeout) {
+
+            GLib.source_remove(
+                this._display_label_timeout
+            );
+
+            this._display_label_timeout = 0;
+        }
+
+        for (const label of this._display_labels ?? []) {
+            label.destroy();
+        }
+
+        this._display_labels = [];
+    }
+
+
+    // ========================================
+    // 5. Display and window debugging
+    // ========================================
+
+    _print_displays() {
+        const displays =
+            this._get_displays();
+
+        console.log(
+            `[Window Manager] Displays: ${displays.length}`
+        );
+
+        console.log(
+            `[Window Manager] Lid closed: ${
+                this._is_lid_closed()
+            }`
+        );
+
+        for (const display of displays) {
+
+            console.log(
+                `[Window Manager] ${JSON.stringify(display)}`
+            );
+
+            const windows =
+                this._get_display_windows(
+                    display.monitor_index
+                );
+
+            console.log(
+                `[Window Manager] Display ${
+                    display.display_number
+                } | Windows: ${windows.length}`
+            );
+
+            windows.forEach((entry, index) => {
+
+                console.log(
+                    `[Window Manager] Window ${
+                        index + 1
+                    } | ${JSON.stringify(entry.geometry)}`
+                );
+            });
+        }
+    }
+
+
+    // ========================================
+    // 6. Display focus management
+    // ========================================
+
+    _focus_display(display_number) {
+        try {
+
+            if (
+                !Main.sessionMode.hasWindows ||
+                Main.sessionMode.isLocked ||
+                Main.overview.visible
+            )
+                return false;
+
+            const displays =
+                this._get_displays();
+
+            const target_display =
+                displays.find(
+                    display =>
+                        display.display_number ===
+                        display_number
+                );
+
+            // Display does not exist.
+
+            if (!target_display) {
+                this._show_display_labels();
+
+                return false;
+            }
+
+            this._hide_display_labels();
+
+            const windows =
+                this._get_display_windows(
+                    target_display.monitor_index
+                );
+
+            // Display contains application windows.
+
+            if (windows.length > 0) {
+
+                return this._focus_window(
+                    windows[0].window,
+                    target_display
+                );
+            }
+
+            // Display contains no application windows.
+
+            this._warp_pointer(
+                target_display.geometry
+            );
+
+            this._clear_focus();
+
+            return true;
+
+        } catch (error) {
+
+            console.error(
+                `[Window Manager] Focus display failed: ${error}`
+            );
+
+            return false;
+        }
+    }
+
+
+    _focus_window(window, display) {
+
+        const timestamp =
+            global.display.get_current_time_roundtrip();
+
+        window.activate(timestamp);
+
+        const geometry =
+            window.get_frame_rect();
+
+        const monitor =
+            display.geometry;
+
+        // Calculate the part of the window
+        // visible on the target display.
+
+        const left =
+            Math.max(geometry.x, monitor.x);
+
+        const top =
+            Math.max(geometry.y, monitor.y);
+
+        const right =
+            Math.min(
+                geometry.x + geometry.width,
+                monitor.x + monitor.width
+            );
+
+        const bottom =
+            Math.min(
+                geometry.y + geometry.height,
+                monitor.y + monitor.height
+            );
+
+        if (right <= left || bottom <= top) {
+
+            this._warp_pointer(monitor);
+
+            return true;
+        }
+
+        this._warp_pointer({
+            x: left,
+            y: top,
+            width: right - left,
+            height: bottom - top,
+        });
+
+        return true;
+    }
+
+
+    _warp_pointer(geometry) {
+
+        const center_x =
+            Math.floor(
+                geometry.x + geometry.width / 2
+            );
+
+        const center_y =
+            Math.floor(
+                geometry.y + geometry.height / 2
+            );
+
+        const seat =
+            Clutter.get_default_backend()
+                .get_default_seat();
+
+        seat.warp_pointer(
+            center_x,
+            center_y
+        );
+    }
+
+
+    _clear_focus() {
+
+        const timestamp =
+            global.display.get_current_time_roundtrip();
+
+        global.display.unset_input_focus(
+            timestamp
+        );
+    }
+}

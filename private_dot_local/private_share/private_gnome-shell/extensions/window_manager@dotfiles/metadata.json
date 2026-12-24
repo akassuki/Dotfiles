@@ -1,0 +1,7 @@
+{
+    "name": "Window Manager",
+    "description": "Display space and window management",
+    "uuid": "window_manager@dotfiles",
+    "shell-version": ["50"],
+    "version": 1
+}
