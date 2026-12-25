@@ -43,6 +43,11 @@ const dbus_interface = `
             <arg type="u" direction="in"/>
             <arg type="b" direction="out"/>
         </method>
+
+        <method name="FocusWorkspace">
+            <arg type="s" direction="in"/>
+            <arg type="b" direction="out"/>
+        </method>
     </interface>
 </node>
 `;
@@ -832,6 +837,86 @@ function workspace_remove(node, window) {
 }
 
 
+
+function workspace_swap_leaves(node, a, b) {
+    if (!node.first) {
+        const window = node.window === a ? b :
+            node.window === b ? a : node.window;
+
+        return {...node, window};
+    }
+
+    return {
+        ...node,
+        first: workspace_swap_leaves(node.first, a, b),
+        second: workspace_swap_leaves(node.second, a, b),
+    };
+}
+
+
+function workspace_neighbor(parts, focused, direction, x, y) {
+    const source = parts.find(p => p.window === focused)?.rect;
+
+    if (!source)
+        return null;
+
+    const horizontal = direction === 'left' || direction === 'right';
+
+    const start = horizontal ? source.y : source.x;
+
+    const end = start + (horizontal ? source.height : source.width);
+
+    const pointer = horizontal ? y : x;
+
+    const point = pointer >= start && pointer < end
+        ? pointer : (start + end) / 2;
+
+    const candidates = [];
+
+    for (const {window, rect} of parts) {
+
+        if (!window || window === focused)
+            continue;
+
+        const adjacent = {
+            left: rect.x + rect.width === source.x,
+            right: rect.x === source.x + source.width,
+            up: rect.y + rect.height === source.y,
+            down: rect.y === source.y + source.height,
+        }[direction];
+
+        if (!adjacent)
+            continue;
+
+        const a = horizontal ? rect.y : rect.x;
+        const b = a + (horizontal ? rect.height : rect.width);
+
+        const overlap = Math.min(end, b) - Math.max(start, a);
+
+        if (overlap <= 0)
+            continue;
+
+        const distance = point < a ? a - point :
+            point >= b ? point - b + 1 : 0;
+
+        candidates.push({
+            window,
+            distance,
+            overlap,
+            center_distance: Math.abs(point - (a + b) / 2),
+        });
+    }
+
+    candidates.sort((a, b) =>
+        a.distance - b.distance ||
+        b.overlap - a.overlap ||
+        a.center_distance - b.center_distance
+    );
+
+    return candidates[0]?.window ?? null;
+}
+
+
 function workspace_members(root) {
 
     if (!root.first)
@@ -1238,6 +1323,8 @@ export default class WindowManager extends Extension {
                     {
                         FocusDisplay: number =>
                             this._focus_display(number),
+                        FocusWorkspace: direction =>
+                            this._focus_workspace_direction(direction),
                     }
                 );
 
@@ -1251,6 +1338,7 @@ export default class WindowManager extends Extension {
 
             this._enable_pointer_switchers();
             this._enable_workspace_resize();
+            this._enable_workspace_swaps();
             this._enable_auto_maximize();
 
             this._enable_pointer_panel_menus();
@@ -1281,6 +1369,7 @@ export default class WindowManager extends Extension {
         this._disable_pointer_panel_menus();
 
         this._disable_auto_maximize();
+        this._disable_workspace_swaps();
         this._disable_workspace_resize();
         this._disable_pointer_switchers();
 
@@ -1781,6 +1870,154 @@ export default class WindowManager extends Extension {
     // ========================================
     // 6. Display focus management
     // ========================================
+
+    _focus_workspace_direction(direction) {
+
+        try {
+
+            if (
+                !['left', 'right', 'up', 'down'].includes(direction) ||
+                !Main.sessionMode.hasWindows ||
+                Main.sessionMode.isLocked ||
+                Main.overview.visible ||
+                this._switcher_popup?.visible ||
+                this._workspace_operation ||
+                this._workspace_resize ||
+                this._workspace_move
+            )
+                return false;
+
+
+            // Get the currently focused window.
+
+            const window =
+                global.display.focus_window;
+
+            if (!window)
+                return false;
+
+
+            // Get the corresponding workspace group.
+
+            const group =
+                this._workspace_groups?.get(window);
+
+
+            // Only allow navigation in a grouped workspace
+            // containing at least two windows.
+
+            if (
+                !group?.root ||
+                group.pending_drop ||
+                workspace_members(group.root).length < 2
+            )
+                return false;
+
+
+            // Validate the current display.
+
+            const index =
+                group.monitor_index;
+
+            if (!Main.layoutManager.monitors[index])
+                return false;
+
+
+            // Get the current pointer position.
+
+            const [x, y] =
+                global.get_pointer();
+
+            const monitor =
+                Main.layoutManager.findMonitorForPoint(
+                    x,
+                    y
+                );
+
+            if (monitor?.index !== index)
+                return false;
+
+
+            // Determine the adjacent workspace window.
+
+            const area =
+                Main.layoutManager.getWorkAreaForMonitor(
+                    index
+                );
+
+            const neighbor =
+                workspace_neighbor(
+
+                    workspace_items(
+                        group.root,
+                        area
+                    ),
+
+                    window,
+
+                    direction,
+
+                    x,
+
+                    y
+                );
+
+
+            // No adjacent window: do nothing.
+
+            if (
+                !neighbor ||
+                this._workspace_groups.get(neighbor) !== group ||
+                neighbor.minimized ||
+                !neighbor.get_compositor_private() ||
+                neighbor.get_monitor() !== index ||
+                !neighbor.showing_on_its_workspace()
+            )
+                return false;
+
+
+            // Move the pointer to the center
+            // of the destination window.
+
+            this._warp_switcher_pointer(
+
+                neighbor,
+
+                index
+            );
+
+
+            // Transfer keyboard focus.
+
+            Main.activateWindow(neighbor);
+
+
+            console.log(
+
+                '[Window Manager] Workspace focus: ' +
+
+                direction +
+
+                ' | Monitor: ' +
+
+                index
+            );
+
+            return true;
+
+        } catch (error) {
+
+            console.warn(
+
+                '[Window Manager] Workspace focus failed: ' +
+
+                error
+            );
+
+            return false;
+        }
+    }
+
 
     _focus_display(display_number) {
 
@@ -2442,9 +2679,22 @@ export default class WindowManager extends Extension {
             Meta.GrabOp.KEYBOARD_MOVING,
         ].includes(op)) {
 
+            group.pending_drop = null;
+
+            const frame = window.get_frame_rect();
+
             this._workspace_move = {
                 window,
                 group,
+                root: group.root,
+                index: group.monitor_index,
+                mouse: op !== Meta.GrabOp.KEYBOARD_MOVING,
+                original: {
+                    x: frame.x,
+                    y: frame.y,
+                    width: frame.width,
+                    height: frame.height,
+                },
             };
 
             group.restore_grabbed = window;
@@ -2636,11 +2886,11 @@ export default class WindowManager extends Extension {
 
         if (this._workspace_move?.window === window) {
 
-            const {group} = this._workspace_move;
+            const move = this._workspace_move;
 
             this._workspace_move = null;
 
-            this._queue_workspace_reflow(group, true);
+            this._queue_workspace_drop(move);
 
             return;
         }
@@ -3092,9 +3342,265 @@ export default class WindowManager extends Extension {
     }
 
 
+
+    // ========================================
+    // Workspace directional and mouse swaps
+    // ========================================
+
+    _enable_workspace_swaps() {
+        this._workspace_swap_bindings = [];
+
+        this._workspace_swap_focus_id = global.display.connect(
+            'notify::focus-window',
+            () => this._sync_workspace_swap_bindings()
+        );
+
+        this._sync_workspace_swap_bindings();
+
+        console.log('[Window Manager] Workspace swaps enabled');
+    }
+
+
+    _clear_workspace_swap_bindings() {
+        for (const name of this._workspace_swap_bindings ?? []) {
+            try {
+                Meta.keybindings_set_custom_handler(name, null);
+            } catch (error) {
+                console.warn(
+                    '[Window Manager] Swap binding restore: ' + error
+                );
+            }
+        }
+
+        if (this._workspace_swap_bindings)
+            this._workspace_swap_bindings.length = 0;
+    }
+
+
+    _disable_workspace_swaps() {
+        if (this._workspace_swap_focus_id) {
+            global.display.disconnect(this._workspace_swap_focus_id);
+            this._workspace_swap_focus_id = 0;
+        }
+
+        this._clear_workspace_swap_bindings();
+
+        this._workspace_swap_bindings = null;
+    }
+
+
+    _sync_workspace_swap_bindings() {
+        const bindings = this._workspace_swap_bindings;
+
+        if (!bindings)
+            return;
+
+        if (!this._workspace_groups?.has(global.display.focus_window)) {
+            this._clear_workspace_swap_bindings();
+            return;
+        }
+
+        if (bindings.length)
+            return;
+
+        try {
+            for (const direction of ['left', 'right', 'up', 'down']) {
+
+                const name = 'move-to-monitor-' + direction;
+
+                if (!Meta.keybindings_set_custom_handler(
+                    name,
+
+                    (_display, window) => this._swap_workspace_window(
+                        global.display.focus_window ?? window,
+                        direction
+                    )
+                )) {
+                    throw new Error('Cannot register ' + name);
+                }
+
+                bindings.push(name);
+            }
+
+        } catch (error) {
+
+            this._clear_workspace_swap_bindings();
+
+            console.warn(
+                '[Window Manager] Swap binding unavailable: ' + error
+            );
+        }
+    }
+
+
+    _swap_workspace_window(window, direction) {
+
+        if (!window || this._workspace_operation ||
+            this._workspace_resize || this._workspace_move)
+            return;
+
+        const group = this._workspace_groups.get(window);
+
+        if (!group || group.pending_drop ||
+            !Main.layoutManager.monitors[group.monitor_index])
+            return;
+
+        const area = Main.layoutManager.getWorkAreaForMonitor(
+            group.monitor_index
+        );
+
+        const [x, y] = global.get_pointer();
+
+        const neighbor = workspace_neighbor(
+            workspace_items(group.root, area),
+            window,
+            direction,
+            x,
+            y
+        );
+
+        if (neighbor)
+            this._swap_workspace_members(
+                group, window, neighbor, direction
+            );
+    }
+
+
+    async _swap_workspace_members(group, window, neighbor, reason) {
+
+        if (!group?.root || window === neighbor ||
+            this._workspace_groups.get(window) !== group ||
+            this._workspace_groups.get(neighbor) !== group ||
+            this._workspace_operation || this._workspace_resize ||
+            this._workspace_move)
+            return false;
+
+        const index = group.monitor_index;
+
+        const previous = group.root;
+
+        const root = workspace_swap_leaves(previous, window, neighbor);
+
+        let committed = false;
+
+        try {
+
+            await this._apply_workspace_layout(
+                null,
+                root,
+                index,
+                window,
+
+                () => {
+
+                    if (group.root !== previous ||
+                        group.monitor_index !== index ||
+                        this._workspace_groups.get(window) !== group ||
+                        this._workspace_groups.get(neighbor) !== group)
+                        return;
+
+                    group.root = root;
+
+                    group.requests = new Map();
+
+                    group.restore_grabbed = null;
+
+                    group.restore_attempted = false;
+
+                    committed = true;
+
+                    Main.activateWindow(window);
+
+                    console.log(
+                        '[Window Manager] Workspace swapped: ' + reason
+                    );
+                }
+            );
+
+        } catch (error) {
+
+            console.warn(
+                '[Window Manager] Workspace swap failed: ' + error
+            );
+        }
+
+        if (!committed && this._workspace_groups?.get(window) === group)
+            this._queue_workspace_reflow(group, true);
+
+        return committed;
+    }
+
+
+    _queue_workspace_drop(move) {
+
+        const {window, group, root, index, mouse, original} = move;
+
+        if (mouse && group.root === root &&
+            group.monitor_index === index &&
+            Main.layoutManager.monitors[index]) {
+
+            const area = Main.layoutManager.getWorkAreaForMonitor(index);
+
+            const [x, y] = global.get_pointer();
+
+            const target = workspace_items(root, area).find(
+                ({window: member, rect}) =>
+                    member && member !== window &&
+                    x >= rect.x && x < rect.x + rect.width &&
+                    y >= rect.y && y < rect.y + rect.height
+            );
+
+            if (target) {
+
+                group.pending_drop = {
+                    window,
+                    neighbor: target.window,
+                    root,
+                    index,
+                    original,
+                };
+            }
+        }
+
+        this._queue_workspace_reflow(group, true);
+    }
+
+
+    _process_workspace_drop(group) {
+
+        const drop = group.pending_drop;
+
+        group.pending_drop = null;
+
+        if (!drop || group.root !== drop.root ||
+            group.monitor_index !== drop.index ||
+            this._workspace_groups.get(drop.window) !== group ||
+            this._workspace_groups.get(drop.neighbor) !== group)
+            return false;
+
+        const actual = drop.window.get_frame_rect();
+
+        // Ignore cancelled native drag operations.
+
+        if (['x', 'y', 'width', 'height'].every(key =>
+            Math.abs(actual[key] - drop.original[key]) <= 2))
+            return false;
+
+        this._swap_workspace_members(
+            group,
+            drop.window,
+            drop.neighbor,
+            'mouse'
+        );
+
+        return true;
+    }
+
+
     _workspace_attach(window, group) {
 
         this._workspace_groups.set(window, group);
+        this._sync_workspace_swap_bindings();
 
         if (this._workspace_signals.has(window))
             return;
@@ -3217,6 +3723,7 @@ export default class WindowManager extends Extension {
     _forget_workspace_member(window) {
 
         this._workspace_groups.delete(window);
+        this._sync_workspace_swap_bindings();
 
         const ids =
             this._workspace_signals.get(window) ?? [];
@@ -3391,10 +3898,10 @@ export default class WindowManager extends Extension {
 
                 try {
 
-                    this._reflow_workspace(
-                        group,
-                        job.force
-                    );
+                    if (this._process_workspace_drop(group))
+                        return GLib.SOURCE_REMOVE;
+
+                    this._reflow_workspace(group, job.force);
 
                     if (group.restore_focus_after_close) {
 
@@ -3694,6 +4201,8 @@ export default class WindowManager extends Extension {
 
     _workspace_monitors_changed() {
 
+        this._cancel_workspace_operation();
+
         this._cancel_workspace_resize();
 
         this._workspace_move = null;
@@ -3914,7 +4423,7 @@ export default class WindowManager extends Extension {
 
         if (this._workspace_operation) {
 
-            popup.destroy();
+            popup?.destroy();
 
             return;
         }
@@ -3930,7 +4439,7 @@ export default class WindowManager extends Extension {
 
         this._workspace_operation = operation;
 
-        const destroy_id = popup.connect(
+        const destroy_id = popup?.connect(
             'destroy',
             () => {
 
@@ -4230,7 +4739,7 @@ export default class WindowManager extends Extension {
 
         } finally {
 
-            if (!operation.destroyed)
+            if (destroy_id && !operation.destroyed)
                 popup.disconnect(destroy_id);
 
             if (this._workspace_operation === operation)
@@ -4248,7 +4757,7 @@ export default class WindowManager extends Extension {
 
             else
 
-                popup.destroy();
+                popup?.destroy();
 
         } catch (error) {
 
@@ -4258,7 +4767,7 @@ export default class WindowManager extends Extension {
                 error
             );
 
-            popup.destroy();
+            popup?.destroy();
         }
     }
 
@@ -4276,8 +4785,23 @@ export default class WindowManager extends Extension {
 
         try {
 
+            if (!window)
+                return false;
+
+            // Exclude Rofi menus from automatic maximization.
+
+            const wm_classes = [
+
+                window.get_wm_class(),
+
+                window.get_wm_class_instance(),
+
+            ].map(name => (name ?? '').toLowerCase());
+
+            if (wm_classes.includes('rofi'))
+                return false;
+
             if (
-                !window ||
                 this._workspace_groups?.has(window) ||
                 !window.get_compositor_private() ||
                 window.get_window_type() !== Meta.WindowType.NORMAL ||
@@ -4303,7 +4827,392 @@ export default class WindowManager extends Extension {
     }
 
 
+
+    // ========================================
+    // Centered window restore
+    // ========================================
+
+    _enable_centered_restore() {
+
+        this._centered_windows = new Map();
+
+        this._centered_grab_window = null;
+
+        this._centered_display_signals = [];
+
+        try {
+
+            this._centered_display_signals.push(
+
+                global.display.connect(
+
+                    'grab-op-begin',
+
+                    (_display, window) => {
+
+                        this._centered_grab_window = window;
+
+                        const job =
+                            this._centered_windows.get(window);
+
+                        if (job?.idle) {
+
+                            GLib.source_remove(job.idle);
+
+                            job.idle = 0;
+                        }
+                    }
+                )
+            );
+
+            this._centered_display_signals.push(
+
+                global.display.connect(
+
+                    'grab-op-end',
+
+                    (_display, window) => {
+
+                        if (this._centered_grab_window === window)
+                            this._centered_grab_window = null;
+                    }
+                )
+            );
+
+            for (const window of global.display.list_all_windows()) {
+
+                this._watch_centered_restore(window);
+            }
+
+        } catch (error) {
+
+            this._disable_centered_restore();
+
+            console.warn(
+
+                '[Window Manager] Centered restore unavailable: ' +
+
+                error
+            );
+        }
+    }
+
+
+    _disable_centered_restore() {
+
+        for (const id of
+            this._centered_display_signals ?? []
+        ) {
+
+            try {
+
+                global.display.disconnect(id);
+
+            } catch (_) {}
+        }
+
+        this._centered_display_signals = [];
+
+        for (const window of
+            this._centered_windows?.keys() ?? []
+        ) {
+
+            this._forget_centered_restore(window);
+        }
+
+        this._centered_windows = null;
+
+        this._centered_grab_window = null;
+    }
+
+
+    _watch_centered_restore(window) {
+
+        if (
+            !this._centered_windows ||
+            this._centered_windows.has(window) ||
+            window.get_window_type() !== Meta.WindowType.NORMAL ||
+            window.get_transient_for()
+        )
+            return;
+
+        const is_maximized = () =>
+
+            window.maximized_horizontally &&
+            window.maximized_vertically;
+
+        const job = {
+
+            full: is_maximized(),
+
+            idle: 0,
+
+            ids: [],
+        };
+
+        this._centered_windows.set(
+            window,
+            job
+        );
+
+        const update = () => {
+
+            // Record fully maximized state.
+
+            if (is_maximized()) {
+
+                job.full = true;
+
+                if (job.idle) {
+
+                    GLib.source_remove(job.idle);
+
+                    job.idle = 0;
+                }
+
+                return;
+            }
+
+
+            // Wait until both maximize flags are cleared.
+
+            if (
+                window.get_maximize_flags() !== 0 ||
+                !job.full
+            )
+                return;
+
+            job.full = false;
+
+
+            // Ignore workspace layout operations and dragging.
+
+            if (
+                this._workspace_operation ||
+                this._workspace_groups?.has(window) ||
+                this._centered_grab_window === window ||
+                window.is_fullscreen() ||
+                window.minimized
+            )
+                return;
+
+
+            // Apply restore geometry after the native operation.
+
+            job.idle = GLib.idle_add(
+
+                GLib.PRIORITY_DEFAULT_IDLE,
+
+                () => {
+
+                    job.idle = 0;
+
+                    this._center_restored_window(window);
+
+                    return GLib.SOURCE_REMOVE;
+                }
+            );
+        };
+
+        try {
+
+            for (const name of [
+
+                'notify::maximized-horizontally',
+
+                'notify::maximized-vertically',
+
+            ]) {
+
+                job.ids.push(
+
+                    window.connect(
+                        name,
+                        update
+                    )
+                );
+            }
+
+            job.ids.push(
+
+                window.connect('unmanaged', () => {
+
+                    this._forget_centered_restore(window);
+                })
+            );
+
+        } catch (error) {
+
+            this._forget_centered_restore(window);
+
+            console.warn(
+
+                '[Window Manager] Restore watcher failed: ' +
+
+                error
+            );
+        }
+    }
+
+
+    _forget_centered_restore(window) {
+
+        const job =
+            this._centered_windows?.get(window);
+
+        if (!job)
+            return;
+
+        this._centered_windows.delete(window);
+
+        if (job.idle)
+            GLib.source_remove(job.idle);
+
+        for (const id of job.ids) {
+
+            try {
+
+                window.disconnect(id);
+
+            } catch (_) {}
+        }
+    }
+
+
+    _center_restored_window(window) {
+
+        try {
+
+            if (
+                !this._centered_windows?.has(window) ||
+                this._workspace_operation ||
+                this._workspace_groups?.has(window) ||
+                this._centered_grab_window === window ||
+                !window.get_compositor_private() ||
+                window.minimized ||
+                window.is_fullscreen() ||
+                window.get_maximize_flags() !== 0 ||
+                !window.allows_resize()
+            )
+                return;
+
+
+            // Get current display work area.
+
+            const index =
+                window.get_monitor();
+
+            if (!Main.layoutManager.monitors[index])
+                return;
+
+            const area =
+                Main.layoutManager.getWorkAreaForMonitor(
+                    index
+                );
+
+
+            // Respect application minimum size.
+
+            const minimum =
+                window.get_min_size();
+
+            const min_width = Math.max(
+
+                1,
+
+                Number(
+                    Array.isArray(minimum)
+                        ? minimum[0]
+                        : minimum?.width
+                ) || 1
+            );
+
+            const min_height = Math.max(
+
+                1,
+
+                Number(
+                    Array.isArray(minimum)
+                        ? minimum[1]
+                        : minimum?.height
+                ) || 1
+            );
+
+            if (
+                min_width > area.width ||
+                min_height > area.height
+            )
+                return;
+
+
+            // Equal margins on all four sides.
+
+            const margin = Math.max(
+
+                0,
+
+                Math.min(
+
+                    Math.round(
+                        Math.min(
+                            area.width,
+                            area.height
+                        ) * 0.10
+                    ),
+
+                    Math.floor(
+                        (area.width - min_width) / 2
+                    ),
+
+                    Math.floor(
+                        (area.height - min_height) / 2
+                    )
+                )
+            );
+
+
+            // Restore centered window geometry.
+
+            window.move_resize_frame(
+
+                false,
+
+                area.x + margin,
+
+                area.y + margin,
+
+                area.width - 2 * margin,
+
+                area.height - 2 * margin
+            );
+
+            console.log(
+
+                '[Window Manager] Window restored: margin ' +
+
+                margin +
+
+                ' | Monitor: ' +
+
+                index
+            );
+
+        } catch (error) {
+
+            console.warn(
+
+                '[Window Manager] Centered restore failed: ' +
+
+                error
+            );
+        }
+    }
+
+
     _enable_auto_maximize() {
+
+        this._enable_centered_restore();
+
 
         this._new_window_jobs = new Map();
 
@@ -4321,6 +5230,9 @@ export default class WindowManager extends Extension {
 
 
     _disable_auto_maximize() {
+
+        this._disable_centered_restore();
+
 
         if (this._window_created_id) {
 
@@ -4378,6 +5290,8 @@ export default class WindowManager extends Extension {
                     job.idle = 0;
 
                     this._forget_new_window(window);
+
+                    this._watch_centered_restore(window);
 
                     if (
                         !window.minimized &&

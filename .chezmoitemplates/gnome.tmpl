@@ -122,7 +122,7 @@ active_custom_bindings=(
 
         {{- else }}
 
-    "{{ $action }}" "{{ title (replace "_" " " $action) }}" "{{ template "convert_keybinding" $config }}" "'$HOME/.local/bin/custom_actions' {{ $action }}"
+    "{{ $action }}" "{{ title (replace "_" " " $action) }}" "{{ template "convert_keybinding" $config }}" "'$HOME/.local/bin/custom_actions' {{ if hasKey $config "handler" }}{{ $config.handler }}{{ else }}{{ $action }}{{ end }}{{ if hasKey $config "args" }}{{ range $arg := $config.args }} {{ $arg }}{{ end }}{{ end }}"
 
         {{- end }}
 
@@ -141,6 +141,7 @@ resolve_conflicts() {
         "org.gnome.mutter.keybindings"
         "org.gnome.mutter.wayland.keybindings"
         "org.gnome.shell.extensions.dash-to-dock"
+        "org.gnome.shell.extensions.tiling-assistant"
     )
 
     /usr/bin/python3 - \

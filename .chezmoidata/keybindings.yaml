@@ -100,6 +100,31 @@ keybindings:
 
   custom:
 
+    focus_workspace_left:
+      modifiers: [super]
+      key: left
+      handler: focus_workspace
+      args: [left]
+
+    focus_workspace_right:
+      modifiers: [super]
+      key: right
+      handler: focus_workspace
+      args: [right]
+
+    focus_workspace_up:
+      modifiers: [super]
+      key: up
+      handler: focus_workspace
+      args: [up]
+
+    focus_workspace_down:
+      modifiers: [super]
+      key: down
+      handler: focus_workspace
+      args: [down]
+
+
     browser_menu:
       modifiers: [super]
       key: b

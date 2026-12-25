@@ -319,12 +319,39 @@ focus_display() {
 # 3. Action dispatcher
 # ========================================
 
+focus_workspace() {
+
+    local direction="${1:-}"
+
+    if ! is_desktop gnome; then
+        return 0
+    fi
+
+    case "$direction" in
+        left|right|up|down)
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+
+    gdbus call \
+        --session \
+        --timeout 5 \
+        --dest org.gnome.Shell \
+        --object-path /org/dotfiles/window_manager \
+        --method org.dotfiles.WindowManager.FocusWorkspace \
+        "$direction" > /dev/null
+}
+
+
 declare -A actions=(
     [browser_menu]="browser_menu"
     [clipboard_history]="clipboard_history"
     [clipboard_menu]="clipboard_menu"
     [keybindings_help]="keybindings_help"
     [focus_display]="focus_display"
+    [focus_workspace]="focus_workspace"
 )
 
 main() {
