@@ -5,6 +5,10 @@ import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
 import Clutter from 'gi://Clutter';
 import St from 'gi://St';
+import Pango from 'gi://Pango';
+
+import * as SwitcherPopup from
+    'resource:///org/gnome/shell/ui/switcherPopup.js';
 
 import * as AltTab from
     'resource:///org/gnome/shell/ui/altTab.js';
@@ -49,7 +53,6 @@ const dbus_interface = `
 // ========================================
 
 function allocate_pointer_switcher(popup, box) {
-
     popup.set_allocation(box);
 
     const monitor = popup._target_monitor;
@@ -59,16 +62,10 @@ function allocate_pointer_switcher(popup, box) {
         return;
 
     const theme = popup.get_theme_node();
-
-    const left_padding =
-        theme.get_padding(St.Side.LEFT);
-
-    const right_padding =
-        theme.get_padding(St.Side.RIGHT);
-
+    const left_padding = theme.get_padding(St.Side.LEFT);
+    const right_padding = theme.get_padding(St.Side.RIGHT);
     const available_width = Math.max(
-        1,
-        monitor.width - left_padding - right_padding
+        1, monitor.width - left_padding - right_padding
     );
 
     const [, natural_height] =
@@ -77,11 +74,8 @@ function allocate_pointer_switcher(popup, box) {
     const [, natural_width] =
         list.get_preferred_width(natural_height);
 
-    const width =
-        Math.min(natural_width, available_width);
-
-    const height =
-        Math.min(natural_height, monitor.height);
+    const width = Math.min(natural_width, available_width);
+    const height = Math.min(natural_height, monitor.height);
 
     const child_box = new Clutter.ActorBox();
 
@@ -100,23 +94,16 @@ function allocate_pointer_switcher(popup, box) {
     if (!popup._thumbnails)
         return;
 
-    const icon =
-        popup._items[popup._selectedIndex];
+    const icon = popup._items[popup._selectedIndex];
 
     if (!icon)
         return;
 
-    const bottom_padding =
-        theme.get_padding(St.Side.BOTTOM);
+    const bottom_padding = theme.get_padding(St.Side.BOTTOM);
+    const spacing = theme.get_length('spacing');
 
-    const spacing =
-        theme.get_length('spacing');
-
-    const [icon_x] =
-        icon.get_transformed_position();
-
-    const thumbnail_center =
-        icon_x + icon.width / 2;
+    const [icon_x] = icon.get_transformed_position();
+    const thumbnail_center = icon_x + icon.width / 2;
 
     const [, natural_thumbnail_width] =
         popup._thumbnails.get_preferred_width(-1);
@@ -135,11 +122,8 @@ function allocate_pointer_switcher(popup, box) {
         )
     );
 
-    thumbnail_box.x2 =
-        thumbnail_box.x1 + thumbnail_width;
-
-    thumbnail_box.y1 =
-        child_box.y2 + spacing;
+    thumbnail_box.x2 = thumbnail_box.x1 + thumbnail_width;
+    thumbnail_box.y1 = child_box.y2 + spacing;
 
     const available_height = Math.max(
         1,
@@ -153,10 +137,7 @@ function allocate_pointer_switcher(popup, box) {
         popup._thumbnails.get_preferred_height(-1);
 
     thumbnail_box.y2 = thumbnail_box.y1 +
-        Math.min(
-            natural_thumbnail_height,
-            available_height
-        );
+        Math.min(natural_thumbnail_height, available_height);
 
     popup._thumbnails.allocate(thumbnail_box);
 }
@@ -174,8 +155,7 @@ function set_pointer_icon_size(list, monitor) {
     if (index < 0)
         index = 0;
 
-    const theme =
-        list._items[index].get_theme_node();
+    const theme = list._items[index].get_theme_node();
 
     list._list.ensure_style();
 
@@ -196,18 +176,14 @@ function set_pointer_icon_size(list, monitor) {
         list._list.spacing * (list._items.length - 1);
 
     const parent_padding = list.get_parent()
-        .get_theme_node()
-        .get_horizontal_padding();
+        .get_theme_node().get_horizontal_padding();
 
-    const available_width =
-        monitor.width -
+    const available_width = monitor.width -
         parent_padding -
         list.get_theme_node().get_horizontal_padding();
 
     const scale_factor =
-        St.ThemeContext.get_for_stage(
-            global.stage
-        ).scale_factor;
+        St.ThemeContext.get_for_stage(global.stage).scale_factor;
 
     let icon_size = Main.defaultIconSize;
 
@@ -218,6 +194,7 @@ function set_pointer_icon_size(list, monitor) {
             i < Main.iconSizes.length;
             i++
         ) {
+
             icon_size = Main.iconSizes[i];
 
             const height =
@@ -243,11 +220,8 @@ function set_pointer_icon_size(list, monitor) {
 }
 
 
-function complete_switcher_selection(
-    popup,
-    window,
-    activate
-) {
+function complete_switcher_selection(popup, window, activate) {
+
     if (popup._selection_completed)
         return;
 
@@ -259,7 +233,9 @@ function complete_switcher_selection(
     try {
 
         if (!window || !owner || !monitor) {
+
             popup.fadeAndDestroy();
+
             return;
         }
 
@@ -276,9 +252,36 @@ function complete_switcher_selection(
             '[Window Manager] Modal released'
         );
 
+        const group =
+            owner._workspace_groups?.get(window);
+
+        if (group) {
+
+            owner._apply_workspace_layout(
+                popup,
+                group.root,
+                monitor.index,
+                window,
+                () => {
+                    group.monitor_index = monitor.index;
+                    group.requests = new Map();
+
+                    activate();
+                }
+            );
+
+            return;
+        }
+
+        const changed_monitor =
+            window.get_monitor() !== monitor.index;
+
         owner._move_switcher_window(
+
             window,
+
             monitor.index,
+
             popup,
 
             success => {
@@ -288,19 +291,54 @@ function complete_switcher_selection(
                     popup.opacity = 0;
 
                     if (!success) {
+
                         popup.fadeAndDestroy();
+
                         return;
                     }
 
                     if (window.minimized)
                         window.unminimize();
 
-                    window.raise();
+                    const maximize_requested =
+                    changed_monitor &&
+                    owner._maximize_standalone(window);
 
-                    owner._warp_switcher_pointer(
-                        window,
+                window.raise();
+
+                if (maximize_requested) {
+
+                    const area =
+                        Main.layoutManager.getWorkAreaForMonitor(
+                            monitor.index
+                        );
+
+                    owner._warp_pointer(area);
+
+                    console.log(
+
+                        '[Window Manager] Destination maximize requested: ' +
+
+                        area.width +
+
+                        'x' +
+
+                        area.height +
+
+                        ' | Monitor: ' +
+
                         monitor.index
                     );
+
+                } else {
+
+                    owner._warp_switcher_pointer(
+
+                        window,
+
+                        monitor.index
+                    );
+                }
 
                     activate();
 
@@ -344,6 +382,7 @@ class PointerWindowSwitcher extends AltTab.WindowSwitcherPopup {
         this._selection_completed = false;
     }
 
+
     vfunc_allocate(box) {
 
         try {
@@ -359,6 +398,7 @@ class PointerWindowSwitcher extends AltTab.WindowSwitcherPopup {
             super.vfunc_allocate(box);
         }
     }
+
 
     _finish(timestamp) {
 
@@ -386,9 +426,7 @@ class PointerAppSwitcher extends AltTab.AppSwitcherPopup {
         this._selection_completed = false;
 
         const list = this._switcherList;
-
-        const original =
-            list._setIconSize.bind(list);
+        const original = list._setIconSize.bind(list);
 
         list._setIconSize = () => {
 
@@ -407,6 +445,7 @@ class PointerAppSwitcher extends AltTab.AppSwitcherPopup {
         };
     }
 
+
     vfunc_allocate(box) {
 
         try {
@@ -422,6 +461,7 @@ class PointerAppSwitcher extends AltTab.AppSwitcherPopup {
             super.vfunc_allocate(box);
         }
     }
+
 
     _finish(timestamp) {
 
@@ -443,6 +483,7 @@ class PointerAppSwitcher extends AltTab.AppSwitcherPopup {
         );
     }
 
+
     _windowActivated(thumbnail_switcher, index) {
 
         const app_icon =
@@ -458,6 +499,693 @@ class PointerAppSwitcher extends AltTab.AppSwitcherPopup {
                 thumbnail_switcher,
                 index
             )
+        );
+    }
+});
+
+
+// ========================================
+// Workspace tree and switcher
+// ========================================
+
+function workspace_ratio(node) {
+    const ratio = Number(node.ratio);
+
+    return Number.isFinite(ratio) && ratio > 0 && ratio < 1
+        ? ratio
+        : 0.5;
+}
+
+
+function workspace_partition(node, rect) {
+
+    const first = {
+        x: rect.x,
+        y: rect.y,
+        width: rect.width,
+        height: rect.height,
+    };
+
+    const second = {...first};
+
+    const ratio = workspace_ratio(node);
+
+    if (node.axis === 'x') {
+
+        first.width =
+            Math.floor(rect.width * ratio + 1e-7);
+
+        second.x += first.width;
+        second.width -= first.width;
+
+    } else {
+
+        first.height =
+            Math.floor(rect.height * ratio + 1e-7);
+
+        second.y += first.height;
+        second.height -= first.height;
+    }
+
+    return [first, second];
+}
+
+
+function workspace_items(node, rect, result = []) {
+
+    if (!node.first) {
+
+        result.push({
+            window: node.window,
+            rect,
+        });
+
+        return result;
+    }
+
+    const [first, second] =
+        workspace_partition(node, rect);
+
+    workspace_items(
+        node.first,
+        first,
+        result
+    );
+
+    workspace_items(
+        node.second,
+        second,
+        result
+    );
+
+    return result;
+}
+
+
+function workspace_path(node, rect, window, path = []) {
+
+    if (!node.first) {
+
+        return node.window === window
+            ? {rect, path}
+            : null;
+    }
+
+    const [a, b] =
+        workspace_partition(node, rect);
+
+    const boundary =
+        node.axis === 'x' ? b.x : b.y;
+
+    return workspace_path(
+        node.first,
+        a,
+        window,
+        [
+            ...path,
+            {
+                node,
+                rect,
+                side: 'first',
+                boundary,
+            },
+        ]
+    ) ?? workspace_path(
+        node.second,
+        b,
+        window,
+        [
+            ...path,
+            {
+                node,
+                rect,
+                side: 'second',
+                boundary,
+            },
+        ]
+    );
+}
+
+
+function workspace_boundary(info, direction) {
+
+    const axis =
+        direction === 'w' || direction === 'e'
+            ? 'x'
+            : 'y';
+
+    const dimension =
+        axis === 'x' ? 'width' : 'height';
+
+    const low =
+        direction === 'w' || direction === 'n';
+
+    const edge =
+        info.rect[axis] +
+        (low ? 0 : info.rect[dimension]);
+
+    // Find the closest shared boundary.
+
+    for (let i = info.path.length - 1; i >= 0; i--) {
+
+        const item = info.path[i];
+
+        if (
+            item.node.axis === axis &&
+            item.side === (low ? 'second' : 'first') &&
+            item.boundary === edge
+        ) {
+            return item;
+        }
+    }
+
+    return null;
+}
+
+
+function workspace_minimum(node, minimums) {
+
+    if (!node.first) {
+
+        return minimums.get(node.window) ??
+            {
+                width: 1,
+                height: 1,
+            };
+    }
+
+    const a =
+        workspace_minimum(node.first, minimums);
+
+    const b =
+        workspace_minimum(node.second, minimums);
+
+    const ratio =
+        workspace_ratio(node);
+
+    // Preserve descendant ratios when calculating minimum size.
+
+    if (node.axis === 'x') {
+
+        return {
+            width: Math.max(
+                Math.ceil(a.width / ratio),
+                Math.ceil(b.width / (1 - ratio))
+            ),
+
+            height:
+                Math.max(a.height, b.height),
+        };
+    }
+
+    return {
+        width:
+            Math.max(a.width, b.width),
+
+        height: Math.max(
+            Math.ceil(a.height / ratio),
+            Math.ceil(b.height / (1 - ratio))
+        ),
+    };
+}
+
+
+function workspace_resize_edge(
+    root,
+    area,
+    window,
+    direction,
+    coordinate,
+    minimums
+) {
+
+    const info =
+        workspace_path(
+            root,
+            area,
+            window
+        );
+
+    const item =
+        info && workspace_boundary(
+            info,
+            direction
+        );
+
+    if (!item)
+        return false;
+
+    const {node, rect} = item;
+
+    const dimension =
+        node.axis === 'x'
+            ? 'width'
+            : 'height';
+
+    const length =
+        rect[dimension];
+
+    const min_a =
+        workspace_minimum(
+            node.first,
+            minimums
+        )[dimension];
+
+    const min_b =
+        workspace_minimum(
+            node.second,
+            minimums
+        )[dimension];
+
+    if (length < min_a + min_b)
+        return false;
+
+    const offset = Math.max(
+        min_a,
+
+        Math.min(
+            length - min_b,
+
+            Math.round(
+                coordinate - rect[node.axis]
+            )
+        )
+    );
+
+    node.ratio = offset / length;
+
+    return true;
+}
+
+
+function workspace_replace(node, window, replacement) {
+
+    if (!node.first)
+        return node.window === window
+            ? replacement
+            : node;
+
+    return {
+        ...node,
+
+        first: workspace_replace(
+            node.first,
+            window,
+            replacement
+        ),
+
+        second: workspace_replace(
+            node.second,
+            window,
+            replacement
+        ),
+    };
+}
+
+
+
+function workspace_remove(node, window) {
+
+    if (!node)
+        return null;
+
+    if (!node.first) {
+        return node.window && node.window !== window
+            ? node
+            : null;
+    }
+
+    const first =
+        workspace_remove(node.first, window);
+
+    const second =
+        workspace_remove(node.second, window);
+
+    if (!first || !second)
+        return first ?? second;
+
+    return {
+        ...node,
+        first,
+        second,
+    };
+}
+
+
+function workspace_members(root) {
+
+    if (!root.first)
+        return root.window ? [root.window] : [];
+
+    return [
+        ...workspace_members(root.first),
+        ...workspace_members(root.second),
+    ];
+}
+
+
+const WorkspaceSwitcherList = GObject.registerClass(
+class WorkspaceSwitcherList extends SwitcherPopup.SwitcherList {
+
+    _init(entries, monitor) {
+
+        super._init(false);
+
+        const width = Math.max(
+            120,
+            Math.min(
+                260,
+                Math.floor(monitor.width / 3)
+            )
+        );
+
+        const height = Math.max(
+            70,
+            Math.round(
+                width * monitor.height / monitor.width
+            )
+        );
+
+        for (const entry of entries) {
+
+            const box = new St.BoxLayout({
+                orientation: Clutter.Orientation.VERTICAL,
+            });
+
+            const preview = new St.Widget({
+                layout_manager: new Clutter.FixedLayout(),
+                width,
+                height,
+                clip_to_allocation: true,
+            });
+
+            for (const {window, rect: r} of workspace_items(
+                entry.root,
+                {
+                    x: 0,
+                    y: 0,
+                    width,
+                    height,
+                }
+            )) {
+
+                if (r.width <= 0 || r.height <= 0)
+                    continue;
+
+                const cell = new St.Bin({
+                    style:
+                        'border: 1px solid rgba(255,255,255,0.4); ' +
+                        'background-color: rgba(255,255,255,0.10);',
+
+                    x_align: Clutter.ActorAlign.CENTER,
+                    y_align: Clutter.ActorAlign.CENTER,
+                });
+
+                if (
+                    window &&
+                    Math.min(r.width, r.height) >= 16
+                ) {
+
+                    let child = null;
+
+                    try {
+
+                        const actor =
+                            window.get_compositor_private();
+
+                        if (
+                            actor?.mapped &&
+                            actor.width > 0 &&
+                            actor.height > 0
+                        ) {
+
+                            const scale = Math.min(
+                                (r.width - 4) / actor.width,
+                                (r.height - 4) / actor.height
+                            );
+
+                            child = new Clutter.Clone({
+                                source: actor,
+
+                                width: Math.max(
+                                    1,
+                                    Math.round(actor.width * scale)
+                                ),
+
+                                height: Math.max(
+                                    1,
+                                    Math.round(actor.height * scale)
+                                ),
+
+                                x_align: Clutter.ActorAlign.CENTER,
+                                y_align: Clutter.ActorAlign.CENTER,
+                            });
+                        }
+
+                    } catch (_) {}
+
+                    // Fallback for windows without a usable preview.
+
+                    if (!child) {
+
+                        const app =
+                            Shell.WindowTracker.get_default()
+                                .get_window_app(window);
+
+                        const size = Math.min(
+                            48,
+                            r.width - 4,
+                            r.height - 4
+                        );
+
+                        child =
+                            app?.create_icon_texture(size) ??
+                            new St.Icon({
+                                icon_name: 'application-x-executable',
+                                icon_size: size,
+                            });
+                    }
+
+                    cell.set_child(child);
+                }
+
+                cell.set_position(r.x, r.y);
+
+                cell.set_size(r.width, r.height);
+
+                preview.add_child(cell);
+            }
+
+            const label = new St.Label({
+                text: entry.label,
+                x_align: Clutter.ActorAlign.CENTER,
+            });
+
+            const subtitle = new St.Label({
+                text: entry.subtitle ?? '',
+                x_align: Clutter.ActorAlign.CENTER,
+                style:
+                    'font-size: 0.85em; ' +
+                    'color: rgba(255,255,255,0.75);',
+            });
+
+            for (const item of [label, subtitle]) {
+
+                item.clutter_text.set_ellipsize(
+                    Pango.EllipsizeMode.END
+                );
+
+                item.set_width(width);
+            }
+
+            box.add_child(preview);
+
+            box.add_child(label);
+
+            box.add_child(subtitle);
+
+            this.addItem(box, label);
+        }
+    }
+});
+
+
+const WorkspaceSwitcher = GObject.registerClass(
+class WorkspaceSwitcher extends SwitcherPopup.SwitcherPopup {
+
+    _init(monitor, owner, entries, source = null) {
+
+        super._init(entries);
+
+        this._target_monitor = monitor;
+        this._window_manager = owner;
+        this._split_source = source;
+
+        this._selection_completed = false;
+
+        this._switcherList =
+            new WorkspaceSwitcherList(
+                entries,
+                monitor
+            );
+
+        const watched = new Set(
+            entries.flatMap(
+                entry => workspace_members(entry.root)
+            )
+        );
+
+        if (source) {
+
+            const group =
+                owner._workspace_groups.get(source);
+
+            for (const window of workspace_members(
+                group?.root ?? {window: source}
+            )) {
+
+                watched.add(window);
+            }
+        }
+
+        for (const window of watched) {
+
+            window.connectObject(
+                'unmanaged',
+                () => this.destroy(),
+                this
+            );
+        }
+    }
+
+
+    vfunc_allocate(box) {
+
+        allocate_pointer_switcher(
+            this,
+            box
+        );
+    }
+
+
+    _initialSelection(backward, binding) {
+
+        if (this._split_source) {
+
+            this._select(0);
+
+            return;
+        }
+
+        const current =
+            this._window_manager._workspace_active_window;
+
+        const index =
+            this._items.findIndex(
+                entry => workspace_members(entry.root)
+                    .includes(current)
+            );
+
+        this._select(
+            index < 0
+                ? 0
+                : (index + 1) % this._items.length
+        );
+    }
+
+
+    _keyPressHandler(keysym, action) {
+
+        if (
+            keysym === Clutter.KEY_Tab ||
+            keysym === Clutter.KEY_ISO_Left_Tab ||
+            keysym === Clutter.KEY_Right ||
+            action === Meta.KeyBindingAction.SWITCH_WINDOWS ||
+            action === Meta.KeyBindingAction.SWITCH_WINDOWS_BACKWARD
+        ) {
+
+            this._select(
+                this._next()
+            );
+
+        } else if (keysym === Clutter.KEY_Left) {
+
+            this._select(
+                this._previous()
+            );
+
+        } else {
+
+            return Clutter.EVENT_PROPAGATE;
+        }
+
+        return Clutter.EVENT_STOP;
+    }
+
+
+    _finish(timestamp) {
+
+        const entry =
+            this._items[this._selectedIndex];
+
+        if (!entry) {
+
+            this.fadeAndDestroy();
+
+            return;
+        }
+
+        if (this._split_source) {
+
+            if (this._selection_completed)
+                return;
+
+            this._selection_completed = true;
+
+            this._popModal();
+
+            this.hide();
+
+            this.opacity = 0;
+
+            try {
+
+                this._window_manager._split_workspace(
+                    this,
+
+                    this._split_source,
+
+                    entry.window,
+
+                    this._target_monitor.index
+                );
+
+            } catch (error) {
+
+                console.warn(
+                    '[Window Manager] Split failed: ' + error
+                );
+
+                this.destroy();
+            }
+
+            return;
+        }
+
+        complete_switcher_selection(
+            this,
+
+            entry.window,
+
+            () => {
+
+                Main.activateWindow(
+                    entry.window,
+                    timestamp
+                );
+
+                this.fadeAndDestroy();
+            }
         );
     }
 });
@@ -481,11 +1209,17 @@ export default class WindowManager extends Extension {
 
             this._upower = Gio.DBusProxy.new_for_bus_sync(
                 Gio.BusType.SYSTEM,
+
                 Gio.DBusProxyFlags.DO_NOT_AUTO_START,
+
                 null,
+
                 'org.freedesktop.UPower',
+
                 '/org/freedesktop/UPower',
+
                 'org.freedesktop.UPower',
+
                 null
             );
 
@@ -509,12 +1243,15 @@ export default class WindowManager extends Extension {
 
             this._dbus_object.export(
                 Gio.DBus.session,
+
                 dbus_path
             );
 
             this._print_displays();
 
             this._enable_pointer_switchers();
+            this._enable_workspace_resize();
+            this._enable_auto_maximize();
 
             this._enable_pointer_panel_menus();
 
@@ -543,6 +1280,8 @@ export default class WindowManager extends Extension {
 
         this._disable_pointer_panel_menus();
 
+        this._disable_auto_maximize();
+        this._disable_workspace_resize();
         this._disable_pointer_switchers();
 
         this._hide_display_labels();
@@ -614,8 +1353,7 @@ export default class WindowManager extends Extension {
 
         for (const monitor of sorted_monitors) {
 
-            const number =
-                display_number++;
+            const number = display_number++;
 
             const connector =
                 monitor.get_connector();
@@ -640,13 +1378,21 @@ export default class WindowManager extends Extension {
                 continue;
 
             displays.push({
+
                 display_number: number,
+
                 monitor_index,
+
                 connector,
+
                 name: monitor.get_display_name(),
+
                 builtin: monitor.is_builtin(),
+
                 active: monitor.is_active(),
+
                 primary: monitor.is_primary(),
+
                 geometry,
             });
         }
@@ -670,8 +1416,11 @@ export default class WindowManager extends Extension {
 
         return {
             x: geometry.x,
+
             y: geometry.y,
+
             width: geometry.width,
+
             height: geometry.height,
         };
     }
@@ -691,7 +1440,9 @@ export default class WindowManager extends Extension {
 
         const valid_types = [
             Meta.WindowType.NORMAL,
+
             Meta.WindowType.DIALOG,
+
             Meta.WindowType.MODAL_DIALOG,
         ];
 
@@ -726,6 +1477,7 @@ export default class WindowManager extends Extension {
                 continue;
 
             display_windows.push({
+
                 window,
 
                 title: window.get_title(),
@@ -733,9 +1485,13 @@ export default class WindowManager extends Extension {
                 monitor_index,
 
                 geometry: {
+
                     x: geometry.x,
+
                     y: geometry.y,
+
                     width: geometry.width,
+
                     height: geometry.height,
                 },
             });
@@ -796,8 +1552,11 @@ export default class WindowManager extends Extension {
             } else {
 
                 rows.push({
+
                     top,
+
                     bottom,
+
                     windows: [entry],
                 });
             }
@@ -860,21 +1619,31 @@ export default class WindowManager extends Extension {
                     );
 
                 const overlay = new St.Widget({
+
                     x_expand: true,
+
                     y_expand: true,
+
                     reactive: false,
+
                     can_focus: false,
                 });
 
                 const box = new St.BoxLayout({
+
                     orientation: Clutter.Orientation.VERTICAL,
+
                     reactive: false,
                 });
 
                 const label = new St.Label({
+
                     text: numbers.join(' '),
+
                     style_class: 'osd-monitor-label',
+
                     reactive: false,
+
                     can_focus: false,
                 });
 
@@ -975,7 +1744,9 @@ export default class WindowManager extends Extension {
         );
 
         console.log(
-            `[Window Manager] Lid closed: ${this._is_lid_closed()}`
+            `[Window Manager] Lid closed: ${
+                this._is_lid_closed()
+            }`
         );
 
         for (const display of displays) {
@@ -1019,15 +1790,14 @@ export default class WindowManager extends Extension {
                 !Main.sessionMode.hasWindows ||
                 Main.sessionMode.isLocked ||
                 Main.overview.visible
-            )
+            ) {
                 return false;
+            }
 
-            const displays =
-                this._get_displays();
+            const displays = this._get_displays();
 
             const target_display = displays.find(
-                display =>
-                    display.display_number === display_number
+                display => display.display_number === display_number
             );
 
             if (!target_display) {
@@ -1039,10 +1809,9 @@ export default class WindowManager extends Extension {
 
             this._hide_display_labels();
 
-            const windows =
-                this._get_display_windows(
-                    target_display.monitor_index
-                );
+            const windows = this._get_display_windows(
+                target_display.monitor_index
+            );
 
             if (windows.length > 0) {
 
@@ -1077,6 +1846,8 @@ export default class WindowManager extends Extension {
                         `[Window Manager] MRU unavailable: ${error}`
                     );
                 }
+
+                // Fallback to original position-based order.
 
                 target_window ??= windows[0].window;
 
@@ -1118,25 +1889,32 @@ export default class WindowManager extends Extension {
         const monitor =
             display.geometry;
 
-        const left = Math.max(
-            geometry.x,
-            monitor.x
-        );
+        // Calculate the part of the window
+        // visible on the target display.
 
-        const top = Math.max(
-            geometry.y,
-            monitor.y
-        );
+        const left =
+            Math.max(
+                geometry.x,
+                monitor.x
+            );
 
-        const right = Math.min(
-            geometry.x + geometry.width,
-            monitor.x + monitor.width
-        );
+        const top =
+            Math.max(
+                geometry.y,
+                monitor.y
+            );
 
-        const bottom = Math.min(
-            geometry.y + geometry.height,
-            monitor.y + monitor.height
-        );
+        const right =
+            Math.min(
+                geometry.x + geometry.width,
+                monitor.x + monitor.width
+            );
+
+        const bottom =
+            Math.min(
+                geometry.y + geometry.height,
+                monitor.y + monitor.height
+            );
 
         if (right <= left || bottom <= top) {
 
@@ -1146,9 +1924,13 @@ export default class WindowManager extends Extension {
         }
 
         this._warp_pointer({
+
             x: left,
+
             y: top,
+
             width: right - left,
+
             height: bottom - top,
         });
 
@@ -1196,6 +1978,17 @@ export default class WindowManager extends Extension {
 
     _enable_pointer_switchers() {
 
+        this._workspace_reflows = new Map();
+        this._workspace_move = null;
+
+        this._workspace_groups = new Map();
+
+        this._workspace_signals = new Map();
+
+        this._workspace_operation = null;
+
+        this._workspace_active_window = null;
+
         this._switcher_bindings = [];
 
         this._switcher_popup = null;
@@ -1205,17 +1998,20 @@ export default class WindowManager extends Extension {
         try {
 
             if (typeof Main.wm._startSwitcher !== 'function')
-                throw new Error(
-                    'Native switcher unavailable'
-                );
+                throw new Error('Native switcher unavailable');
 
             this._native_switcher_handler =
                 Main.wm._startSwitcher.bind(Main.wm);
 
             const bindings = [
+
                 'switch-windows',
+
                 'switch-windows-backward',
+                'cycle-windows-backward',
+
                 'switch-applications',
+
                 'switch-applications-backward',
             ];
 
@@ -1227,10 +2023,11 @@ export default class WindowManager extends Extension {
                 if (!Meta.keybindings_set_custom_handler(
                     name,
                     handler
-                ))
+                )) {
                     throw new Error(
                         `Cannot register handler: ${name}`
                     );
+                }
 
                 this._switcher_bindings.push(name);
 
@@ -1257,6 +2054,33 @@ export default class WindowManager extends Extension {
 
     _disable_pointer_switchers() {
 
+        this._cancel_workspace_operation();
+
+        this._workspace_move = null;
+
+        for (const job of this._workspace_reflows?.values() ?? []) {
+
+            GLib.source_remove(job.timer);
+        }
+
+        this._workspace_reflows?.clear();
+
+        for (const [window, ids] of this._workspace_signals ?? []) {
+
+            for (const id of ids) {
+
+                try {
+                    window.disconnect(id);
+                } catch (_) {}
+            }
+        }
+
+        this._workspace_signals?.clear();
+
+        this._workspace_groups?.clear();
+
+        this._workspace_active_window = null;
+
         try {
 
             this._switcher_popup?.destroy();
@@ -1279,10 +2103,12 @@ export default class WindowManager extends Extension {
                     if (!Meta.keybindings_set_custom_handler(
                         name,
                         this._native_switcher_handler
-                    ))
+                    )) {
+
                         throw new Error(
                             `Cannot restore handler: ${name}`
                         );
+                    }
 
                     Main.wm.allowKeybinding(
                         name,
@@ -1314,7 +2140,13 @@ export default class WindowManager extends Extension {
         event,
         binding
     ) {
+
+        if (this._workspace_operation)
+            return;
+
         let popup = null;
+
+        let split = false;
 
         try {
 
@@ -1328,32 +2160,97 @@ export default class WindowManager extends Extension {
             if (!monitor)
                 return;
 
-            const name =
-                binding.get_name();
+            const name = binding.get_name();
 
-            const constructor =
-                name.startsWith('switch-applications')
-                    ? PointerAppSwitcher
-                    : PointerWindowSwitcher;
+            if (name === 'cycle-windows-backward') {
+
+                const focused =
+                    global.display.focus_window ?? window;
+
+                this._detach_workspace_window(
+                    focused,
+                    'shortcut',
+                    true
+                );
+
+                return;
+            }
+
+            split =
+                name === 'switch-windows-backward';
+
+            this._workspace_active_window =
+                global.display.focus_window ?? window;
+
+            const grouped =
+                name === 'switch-windows' &&
+                this._workspace_groups.size > 0;
+
+            const source =
+                split
+                    ? this._workspace_active_window
+                    : null;
+
+            if (
+                split &&
+                !this._workspace_can_tile(source)
+            ) {
+                return;
+            }
+
+            const entries =
+                split || grouped
+                    ? this._workspace_entries(source)
+                    : null;
+
+            if (entries && entries.length === 0)
+                return;
 
             Main.wm._workspaceSwitcherPopup?.destroy();
 
             this._switcher_popup?.destroy();
 
-            popup = new constructor(monitor, this);
+            if (entries) {
+
+                popup = new WorkspaceSwitcher(
+                    monitor,
+
+                    this,
+
+                    entries,
+
+                    source
+                );
+
+            } else {
+
+                const constructor =
+                    name.startsWith('switch-applications')
+                        ? PointerAppSwitcher
+                        : PointerWindowSwitcher;
+
+                popup = new constructor(
+                    monitor,
+                    this
+                );
+            }
 
             this._switcher_popup = popup;
 
-            popup.connect('destroy', () => {
+            popup.connect(
+                'destroy',
+                () => {
 
-                if (this._switcher_popup === popup)
-                    this._switcher_popup = null;
-
-            });
+                    if (this._switcher_popup === popup)
+                        this._switcher_popup = null;
+                }
+            );
 
             Main.layoutManager.connectObject(
                 'monitors-changed',
+
                 () => popup.destroy(),
+
                 popup
             );
 
@@ -1364,26 +2261,2201 @@ export default class WindowManager extends Extension {
 
             if (!popup.show(
                 binding.is_reversed(),
+
                 name,
+
                 binding.get_mask()
-            ))
+            )) {
+
                 popup.destroy();
+            }
 
         } catch (error) {
 
-            if (popup && this._switcher_popup === popup)
+            if (
+                popup &&
+                this._switcher_popup === popup
+            ) {
+
                 popup.destroy();
+            }
 
             console.error(
                 `[Window Manager] Switcher failed: ${error}`
             );
 
-            this._native_switcher_handler?.(
-                display,
-                window,
-                event,
-                binding
+            if (!split) {
+
+                this._native_switcher_handler?.(
+                    display,
+                    window,
+                    event,
+                    binding
+                );
+            }
+        }
+    }
+
+
+    // ========================================
+    // 7.1. Workspace group management
+    // ========================================
+
+    // ========================================
+    // Workspace shared-edge resizing
+    // ========================================
+
+    _enable_workspace_resize() {
+
+        this._workspace_resize = null;
+
+        this._workspace_resize_connections = [];
+
+        try {
+
+            this._workspace_focus_history = new Map();
+
+            this._workspace_resize_connections.push([
+
+                global.display,
+
+                global.display.connect(
+
+                    'notify::focus-window',
+
+                    () => {
+
+                        this._remember_workspace_focus();
+                    }
+                ),
+            ]);
+
+            this._remember_workspace_focus();
+
+
+
+            for (const [object, name, callback] of [
+
+                [
+                    global.display,
+
+                    'grab-op-begin',
+
+                    (_display, window, op) =>
+                        this._begin_workspace_resize(
+                            window,
+                            op
+                        ),
+                ],
+
+                [
+                    global.display,
+
+                    'grab-op-end',
+
+                    (_display, window) =>
+                        this._end_workspace_resize(
+                            window
+                        ),
+                ],
+
+                [
+                    Main.layoutManager,
+
+                    'monitors-changed',
+                    () => this._workspace_monitors_changed(),
+                ],
+
+            ]) {
+
+                this._workspace_resize_connections.push([
+
+                    object,
+
+                    object.connect(
+                        name,
+                        callback
+                    ),
+                ]);
+            }
+
+            console.log(
+                '[Window Manager] Workspace resize enabled'
             );
+
+        } catch (error) {
+
+            this._disable_workspace_resize();
+
+            console.warn(
+                '[Window Manager] Workspace resize unavailable: ' +
+                error
+            );
+        }
+    }
+
+
+    _disable_workspace_resize() {
+
+        this._workspace_focus_history = null;
+
+
+        this._cancel_workspace_resize();
+
+        for (
+            const [object, id] of
+            this._workspace_resize_connections ?? []
+        ) {
+
+            try {
+
+                object.disconnect(id);
+
+            } catch (_) {}
+        }
+
+        this._workspace_resize_connections = [];
+    }
+
+
+    _begin_workspace_resize(window, op) {
+
+        this._cancel_workspace_resize();
+
+        if (this._workspace_operation)
+            return;
+
+        const group =
+            this._workspace_groups?.get(window);
+
+        if (
+            !group ||
+            window.minimized ||
+            window.is_fullscreen()
+        ) {
+            return;
+        }
+
+        if ([
+            Meta.GrabOp.MOVING,
+            Meta.GrabOp.MOVING_UNCONSTRAINED,
+            Meta.GrabOp.KEYBOARD_MOVING,
+        ].includes(op)) {
+
+            this._workspace_move = {
+                window,
+                group,
+            };
+
+            group.restore_grabbed = window;
+
+            group.restore_attempted = false;
+
+            return;
+        }
+
+        const directions = new Map([
+
+            [Meta.GrabOp.RESIZING_W, 'w'],
+
+            [Meta.GrabOp.RESIZING_E, 'e'],
+
+            [Meta.GrabOp.RESIZING_N, 'n'],
+
+            [Meta.GrabOp.RESIZING_S, 's'],
+
+            [Meta.GrabOp.RESIZING_NW, 'nw'],
+
+            [Meta.GrabOp.RESIZING_NE, 'ne'],
+
+            [Meta.GrabOp.RESIZING_SW, 'sw'],
+
+            [Meta.GrabOp.RESIZING_SE, 'se'],
+        ]);
+
+        const edges =
+            directions.get(op);
+
+        if (!edges)
+            return;
+
+        try {
+
+            const index =
+                window.get_monitor();
+
+            const area =
+                Main.layoutManager.getWorkAreaForMonitor(
+                    index
+                );
+
+            const minimums = new Map();
+
+            for (
+                const member of
+                workspace_members(group.root)
+            ) {
+
+                if (
+                    member.get_monitor() !== index ||
+                    !this._workspace_can_tile(member)
+                ) {
+                    return;
+                }
+
+                const min =
+                    member.get_min_size();
+
+                minimums.set(
+                    member,
+                    {
+                        width: Math.max(
+                            1,
+                            Number(
+                                Array.isArray(min)
+                                    ? min[0]
+                                    : min?.width
+                            ) || 0
+                        ),
+
+                        height: Math.max(
+                            1,
+                            Number(
+                                Array.isArray(min)
+                                    ? min[1]
+                                    : min?.height
+                            ) || 0
+                        ),
+                    }
+                );
+            }
+
+            const state = {
+                window,
+                group,
+                root: group.root,
+                index,
+                area,
+                edges,
+                minimums,
+
+                signals: [],
+
+                requests: new Map(),
+
+                timer: 0,
+
+                ending: false,
+            };
+
+            this._workspace_resize = state;
+
+            for (const name of [
+                'size-changed',
+                'position-changed',
+            ]) {
+
+                state.signals.push(
+                    window.connect(
+                        name,
+                        () =>
+                            this._queue_workspace_resize(
+                                state
+                            )
+                    )
+                );
+            }
+
+            state.signals.push(
+                window.connect(
+                    'unmanaged',
+                    () =>
+                        this._cancel_workspace_resize()
+                )
+            );
+
+            console.log(
+                '[Window Manager] Workspace resize begin: ' +
+                edges
+            );
+
+        } catch (error) {
+
+            this._cancel_workspace_resize();
+
+            console.warn(
+                '[Window Manager] Workspace resize setup: ' +
+                error
+            );
+        }
+    }
+
+
+    _queue_workspace_resize(state) {
+
+        if (
+            this._workspace_resize !== state ||
+            state.timer
+        ) {
+            return;
+        }
+
+        state.timer = GLib.timeout_add(
+
+            GLib.PRIORITY_DEFAULT,
+
+            16,
+
+            () => {
+
+                state.timer = 0;
+
+                try {
+
+                    this._update_workspace_resize(
+                        state
+                    );
+
+                } catch (error) {
+
+                    this._cancel_workspace_resize();
+
+                    console.warn(
+                        '[Window Manager] Workspace resize failed: ' +
+                        error
+                    );
+                }
+
+                return GLib.SOURCE_REMOVE;
+            }
+        );
+    }
+
+
+    _end_workspace_resize(window) {
+
+        if (this._workspace_move?.window === window) {
+
+            const {group} = this._workspace_move;
+
+            this._workspace_move = null;
+
+            this._queue_workspace_reflow(group, true);
+
+            return;
+        }
+
+
+        const state =
+            this._workspace_resize;
+
+        if (!state || state.window !== window)
+            return;
+
+        state.ending = true;
+
+        this._queue_workspace_resize(state);
+    }
+
+
+    _update_workspace_resize(state) {
+
+        if (this._workspace_resize !== state)
+            return;
+
+        const {
+            window,
+            group,
+            root,
+            index,
+            area,
+            minimums,
+        } = state;
+
+        if (
+            group.root !== root ||
+            this._workspace_groups.get(window) !== group ||
+            window.get_monitor() !== index ||
+            window.minimized ||
+            window.is_fullscreen() ||
+            window.get_maximize_flags()
+        ) {
+
+            this._cancel_workspace_resize();
+
+            return;
+        }
+
+        const actual =
+            window.get_frame_rect();
+
+        for (const edge of state.edges) {
+
+            const coordinate = {
+
+                w: actual.x,
+
+                e: actual.x + actual.width,
+
+                n: actual.y,
+
+                s: actual.y + actual.height,
+
+            }[edge];
+
+            workspace_resize_edge(
+
+                root,
+
+                area,
+
+                window,
+
+                edge,
+
+                coordinate,
+
+                minimums
+            );
+        }
+
+        const pieces =
+            workspace_items(root, area);
+
+        // Stop listening before correcting the grabbed window.
+
+        if (state.ending)
+            this._cancel_workspace_resize();
+
+        for (const {window: member, rect} of pieces) {
+
+            if (
+                !member ||
+                (!state.ending && member === window)
+            ) {
+                continue;
+            }
+
+            if (
+                !member.get_compositor_private() ||
+                member.minimized ||
+                member.is_fullscreen() ||
+                member.get_maximize_flags()
+            ) {
+                continue;
+            }
+
+            const current =
+                member.get_frame_rect();
+
+            const equal = (a, b) =>
+
+                a &&
+
+                [
+                    'x',
+                    'y',
+                    'width',
+                    'height',
+                ].every(
+                    key => a[key] === b[key]
+                );
+
+            if (equal(current, rect))
+                continue;
+
+            // Avoid repeated pending Wayland configure requests.
+
+            if (
+                !state.ending &&
+                equal(
+                    state.requests.get(member),
+                    rect
+                )
+            ) {
+                continue;
+            }
+
+            state.requests.set(
+                member,
+                rect
+            );
+
+            member.move_resize_frame(
+
+                false,
+
+                rect.x,
+
+                rect.y,
+
+                rect.width,
+
+                rect.height
+            );
+        }
+
+        if (state.ending) {
+
+            console.log(
+                '[Window Manager] Workspace resize saved'
+            );
+        }
+    }
+
+
+    _cancel_workspace_resize() {
+
+        const state =
+            this._workspace_resize;
+
+        if (!state)
+            return;
+
+        this._workspace_resize = null;
+
+        if (state.timer) {
+
+            GLib.source_remove(
+                state.timer
+            );
+        }
+
+        state.timer = 0;
+
+        for (const id of state.signals) {
+
+            try {
+
+                state.window.disconnect(id);
+
+            } catch (_) {}
+        }
+    }
+
+
+    _workspace_windows() {
+
+        const settings = new Gio.Settings({
+
+            schema_id: 'org.gnome.shell.window-switcher',
+        });
+
+        const workspace =
+            settings.get_boolean('current-workspace-only')
+
+                ? global.workspace_manager.get_active_workspace()
+
+                : null;
+
+        return global.display.get_tab_list(
+            Meta.TabList.NORMAL_ALL,
+
+            workspace
+        )
+        .map(window =>
+
+            window.is_attached_dialog()
+
+                ? window.get_transient_for()
+
+                : window
+        )
+        .filter(
+            (window, index, all) =>
+
+                window &&
+
+                !window.skip_taskbar &&
+
+                all.indexOf(window) === index
+        );
+    }
+
+
+    _workspace_can_tile(window) {
+
+        return window &&
+
+            window.get_compositor_private() &&
+
+            window.get_window_type() === Meta.WindowType.NORMAL &&
+
+            !window.is_fullscreen() &&
+
+            (
+                window.allows_resize() ||
+
+                window.get_maximize_flags() !== 0
+            );
+    }
+
+
+    _workspace_entries(source = null) {
+
+        const entries = [];
+        const seen = new Set();
+
+        const displays = this._get_displays();
+
+        const tracker =
+            Shell.WindowTracker.get_default();
+
+        for (const window of this._workspace_windows()) {
+
+            const group =
+                this._workspace_groups.get(window);
+
+            if (source) {
+
+                if (
+                    window === source ||
+                    group ||
+                    !this._workspace_can_tile(window) ||
+                    !window.located_on_workspace(
+                        source.get_workspace()
+                    )
+                )
+                    continue;
+
+            } else if (group) {
+
+                if (seen.has(group))
+                    continue;
+
+                seen.add(group);
+            }
+
+            const root =
+                group?.root ?? {window};
+
+            const members =
+                workspace_members(root);
+
+            const names = members.map(member =>
+                tracker.get_window_app(member)?.get_name() ??
+                member.get_wm_class() ??
+                'Window'
+            );
+
+            const display = displays.find(item =>
+                item.monitor_index === window.get_monitor()
+            );
+
+            const label = members.length === 1
+                ? window.get_title() || names[0]
+                : names.join(' + ');
+
+            const subtitle = members.length === 1
+                ? names[0] +
+                    (display
+                        ? ' · Display ' + display.display_number
+                        : '') +
+                    ' · ' + (entries.length + 1)
+                : members.length + ' windows';
+
+            entries.push({
+                window,
+                root,
+                label,
+                subtitle,
+            });
+        }
+
+        return entries;
+    }
+
+
+
+    _workspace_focus_root(window) {
+
+        return window?.get_transient_for() ?? window;
+    }
+
+
+    _remember_workspace_focus() {
+
+        const window =
+            this._workspace_focus_root(
+                global.display.focus_window
+            );
+
+        // Preserve focus history when focus temporarily becomes null.
+
+        if (
+            !window ||
+            !this._workspace_focus_history
+        )
+            return;
+
+        const index =
+            window.get_monitor();
+
+        if (index < 0)
+            return;
+
+        const old =
+            this._workspace_focus_history.get(index);
+
+        if (old?.window === window)
+            return;
+
+        this._workspace_focus_history.set(
+
+            index,
+
+            {
+                window,
+
+                previous: old?.window ?? null,
+
+                changed_at: GLib.get_monotonic_time(),
+            }
+        );
+    }
+
+
+    _workspace_close_focus_reason(window, group) {
+
+        if (!group)
+            return '';
+
+        const focus =
+            this._workspace_focus_root(
+                global.display.focus_window
+            );
+
+        const belongs = candidate =>
+
+            !!candidate &&
+
+            this._workspace_groups.get(candidate) === group;
+
+
+        // Case 1: Workspace still has focus.
+
+        if (
+            focus === window ||
+            belongs(focus)
+        )
+            return 'current-focus';
+
+
+        // Restrict restoration to the active display.
+
+        const index =
+            group.monitor_index;
+
+        const [x, y] =
+            global.get_pointer();
+
+        const monitor =
+            Main.layoutManager.findMonitorForPoint(x, y);
+
+        if (
+            monitor?.index !== index ||
+            (
+                focus &&
+                focus.get_monitor() !== index
+            )
+        )
+            return '';
+
+
+        const history =
+            this._workspace_focus_history?.get(index);
+
+        if (!history)
+            return '';
+
+
+        // Case 2: Mutter temporarily clears focus.
+
+        if (
+            !focus &&
+            belongs(history.window)
+        )
+            return 'last-focus';
+
+
+        // Case 3: Mutter has already focused another window.
+
+        if (
+            history.previous === window &&
+
+            GLib.get_monotonic_time() -
+                history.changed_at <= 500000
+        )
+            return 'recent-focus';
+
+        return '';
+    }
+
+
+    _workspace_attach(window, group) {
+
+        this._workspace_groups.set(window, group);
+
+        if (this._workspace_signals.has(window))
+            return;
+
+        const ids = [];
+
+        this._workspace_signals.set(window, ids);
+
+        // Closed windows.
+
+        let close_reason = '';
+
+        if (GObject.signal_lookup(
+            'unmanaging',
+            Meta.Window.$gtype
+        )) {
+
+            ids.push(
+
+                window.connect('unmanaging', () => {
+
+                    close_reason =
+                        this._workspace_close_focus_reason(
+
+                            window,
+
+                            this._workspace_groups.get(window)
+                        );
+
+                    console.log(
+
+                        '[Window Manager] Close begin: ' +
+
+                        (close_reason || 'background')
+                    );
+                })
+            );
+        }
+
+
+        ids.push(
+
+            window.connect('unmanaged', () => {
+
+                const current =
+                    this._workspace_groups.get(window);
+
+                const reason =
+                    close_reason ||
+
+                    this._workspace_close_focus_reason(
+                        window,
+                        current
+                    );
+
+                if (current && reason) {
+
+                    current.restore_focus_after_close = true;
+                }
+
+                console.log(
+
+                    '[Window Manager] Close restore: ' +
+
+                    (reason || 'background')
+                );
+
+                this._detach_workspace_window(
+
+                    window,
+
+                    'closed'
+                );
+            })
+        );
+
+
+        for (const name of [
+            'notify::minimized',
+            'notify::maximized-horizontally',
+            'notify::maximized-vertically',
+            'notify::fullscreen',
+        ]) {
+
+            ids.push(
+                window.connect(name, () => {
+                    this._workspace_member_state_changed(window);
+                })
+            );
+        }
+
+        // Restore grouped windows when moved externally.
+
+        for (const name of [
+            'position-changed',
+            'size-changed',
+            'notify::main-monitor',
+        ]) {
+
+            ids.push(
+                window.connect(name, () => {
+
+                    const current =
+                        this._workspace_groups.get(window);
+
+                    if (
+                        current &&
+                        !this._workspace_operation &&
+                        !this._workspace_resize &&
+                        !this._workspace_move
+                    ) {
+                        this._queue_workspace_reflow(current);
+                    }
+                })
+            );
+        }
+    }
+
+
+    _forget_workspace_member(window) {
+
+        this._workspace_groups.delete(window);
+
+        const ids =
+            this._workspace_signals.get(window) ?? [];
+
+        this._workspace_signals.delete(window);
+
+        for (const id of ids) {
+            try {
+                window.disconnect(id);
+            } catch (_) {}
+        }
+    }
+
+
+    _workspace_member_state_changed(window) {
+
+        const group =
+            this._workspace_groups.get(window);
+
+        if (!group || this._workspace_operation)
+            return;
+
+        if (window.minimized) {
+
+            this._detach_workspace_window(
+                window,
+                'minimized'
+            );
+
+        } else if (window.is_fullscreen()) {
+
+            this._detach_workspace_window(
+                window,
+                'fullscreen'
+            );
+
+        } else if (window.get_maximize_flags()) {
+
+            // Ignore native snapping during a grouped drag.
+
+            if (group.restore_grabbed === window)
+                return;
+
+            this._detach_workspace_window(
+                window,
+                'maximized'
+            );
+        }
+    }
+
+
+    _detach_workspace_window(
+        window,
+        reason,
+        maximize = false
+    ) {
+
+        const group =
+            this._workspace_groups.get(window);
+
+        if (!group)
+            return false;
+
+        if (this._workspace_resize?.group === group)
+            this._cancel_workspace_resize();
+
+        if (this._workspace_move?.group === group)
+            this._workspace_move = null;
+
+        group.restore_grabbed = null;
+
+        group.root =
+            workspace_remove(group.root, window);
+
+        group.requests?.delete(window);
+
+        this._forget_workspace_member(window);
+
+        const members = group.root
+            ? workspace_members(group.root)
+            : [];
+
+        // A single remaining window becomes independent.
+
+        if (members.length === 1) {
+
+            group.released = members[0];
+
+            this._forget_workspace_member(
+                members[0]
+            );
+        }
+
+        if (members.length)
+            this._queue_workspace_reflow(group, true);
+
+        console.log(
+            '[Window Manager] Workspace detach: ' +
+            reason +
+            ' | Remaining: ' +
+            members.length
+        );
+
+        // Explicit detach shortcut creates a standalone workspace.
+
+        if (maximize) {
+
+            try {
+
+                if (window.minimized)
+                    window.unminimize();
+
+                window.maximize();
+
+                window.raise();
+
+                Main.activateWindow(window);
+
+                this._warp_switcher_pointer(
+                    window,
+                    window.get_monitor()
+                );
+
+            } catch (error) {
+
+                console.warn(
+                    '[Window Manager] Detach maximize failed: ' +
+                    error
+                );
+            }
+        }
+
+        return true;
+    }
+
+
+    _queue_workspace_reflow(group, force = false) {
+
+        if (!group?.root || !this._workspace_reflows)
+            return;
+
+        const pending =
+            this._workspace_reflows.get(group);
+
+        if (pending) {
+
+            pending.force ||= force;
+
+            return;
+        }
+
+        const job = {
+            force,
+            timer: 0,
+        };
+
+        this._workspace_reflows.set(group, job);
+
+        job.timer = GLib.timeout_add(
+            GLib.PRIORITY_DEFAULT,
+            16,
+            () => {
+
+                if (
+                    this._workspace_operation ||
+                    this._workspace_resize ||
+                    this._workspace_move
+                )
+                    return GLib.SOURCE_CONTINUE;
+
+                this._workspace_reflows.delete(group);
+
+                try {
+
+                    this._reflow_workspace(
+                        group,
+                        job.force
+                    );
+
+                    if (group.restore_focus_after_close) {
+
+                        group.restore_focus_after_close = false;
+
+                        this._restore_workspace_after_close(
+                            group
+                        );
+                    }
+
+                } catch (error) {
+
+                    console.warn(
+                        '[Window Manager] Workspace reflow failed: ' +
+                        error
+                    );
+                }
+
+                return GLib.SOURCE_REMOVE;
+            }
+        );
+    }
+
+
+
+    _restore_workspace_after_close(group) {
+
+        if (
+            !group.root ||
+            this._switcher_popup?.visible ||
+            Main.sessionMode.isLocked ||
+            Main.overview.visible
+        ) {
+
+            console.log(
+                '[Window Manager] Close restore skipped: UI or empty group'
+            );
+
+            return;
+        }
+
+        const index =
+            group.monitor_index;
+
+        if (!Main.layoutManager.monitors[index])
+            return;
+
+        const workspace =
+            global.workspace_manager.get_active_workspace();
+
+        const area =
+            Main.layoutManager.getWorkAreaForMonitor(
+                index
+            );
+
+        const [x, y] =
+            global.get_pointer();
+
+        const contains = rect =>
+
+            x >= rect.x &&
+            x < rect.x + rect.width &&
+            y >= rect.y &&
+            y < rect.y + rect.height;
+
+
+        // Get remaining valid windows.
+
+        const parts = workspace_items(
+            group.root,
+            area
+        ).filter(({window}) =>
+
+            window &&
+
+            (
+                this._workspace_groups.get(window) === group ||
+
+                (
+                    group.released === window &&
+                    !this._workspace_groups.has(window)
+                )
+            ) &&
+
+            window.get_compositor_private() &&
+
+            !window.minimized &&
+
+            window.get_monitor() === index &&
+
+            window.located_on_workspace(workspace)
+        );
+
+        if (!parts.length) {
+
+            console.log(
+                '[Window Manager] Close restore skipped: no valid windows'
+            );
+
+            return;
+        }
+
+
+        // Select the window under the pointer.
+
+        const selected =
+
+            parts.find(({rect}) =>
+                contains(rect)
+            ) ??
+
+            parts.find(({window}) =>
+                window === global.display.focus_window
+            ) ??
+
+            parts[0];
+
+
+        // Raise the remaining workspace windows.
+
+        for (const {window} of parts) {
+
+            window.raise();
+        }
+
+
+        // Keep the pointer inside the selected window.
+
+        if (!contains(
+            selected.window.get_frame_rect()
+        )) {
+
+            this._warp_switcher_pointer(
+                selected.window,
+                index
+            );
+        }
+
+
+        // Restore keyboard focus.
+
+        selected.window.raise();
+
+        Main.activateWindow(
+            selected.window
+        );
+
+        console.log(
+
+            '[Window Manager] Workspace kept active after close: ' +
+
+            parts.length +
+
+            ' windows | Monitor: ' +
+
+            index
+        );
+    }
+
+
+    _reflow_workspace(group, force) {
+
+        if (!group.root)
+            return;
+
+        const members =
+            workspace_members(group.root);
+
+        if (!members.length)
+            return;
+
+        let index = group.monitor_index;
+
+        if (!Main.layoutManager.monitors[index]) {
+
+            index = members[0].get_monitor();
+
+            group.monitor_index = index;
+        }
+
+        if (!Main.layoutManager.monitors[index])
+            return;
+
+        const area =
+            Main.layoutManager.getWorkAreaForMonitor(index);
+
+        group.requests ??= new Map();
+
+        if (force)
+            group.requests.clear();
+
+        const equal = (a, b) =>
+            ['x', 'y', 'width', 'height'].every(
+                key => Math.abs(a[key] - b[key]) <= 2
+            );
+
+        for (const {window, rect} of workspace_items(
+            group.root,
+            area
+        )) {
+
+            if (
+                !window ||
+                (
+                    this._workspace_groups.get(window) !== group &&
+                    !(
+                        group.released === window &&
+                        !this._workspace_groups.has(window)
+                    )
+                ) ||
+                !window.get_compositor_private() ||
+                window.minimized ||
+                window.is_fullscreen()
+            )
+                continue;
+
+            // Undo native snapping after dragging a grouped window.
+
+            if (window.get_maximize_flags()) {
+
+                if (group.restore_grabbed !== window)
+                    continue;
+
+                if (!group.restore_attempted) {
+
+                    group.restore_attempted = true;
+
+                    window.unmaximize();
+
+                    this._queue_workspace_reflow(group);
+                }
+
+                continue;
+            }
+
+            if (group.restore_grabbed === window)
+                group.restore_grabbed = null;
+
+            // Keep the member on its group's display.
+
+            if (window.get_monitor() !== index) {
+
+                const key = 'monitor:' + index;
+
+                if (group.requests.get(window) !== key) {
+
+                    group.requests.set(window, key);
+
+                    window.move_to_monitor(index);
+                }
+
+                if (window.get_monitor() !== index)
+                    continue;
+            }
+
+            const key = [
+                rect.x,
+                rect.y,
+                rect.width,
+                rect.height,
+            ].join(':');
+
+            if (equal(window.get_frame_rect(), rect)) {
+
+                group.requests.delete(window);
+
+                continue;
+            }
+
+            // Avoid repeatedly sending the same configure request.
+
+            if (group.requests.get(window) === key)
+                continue;
+
+            group.requests.set(window, key);
+
+            window.move_resize_frame(
+                false,
+                rect.x,
+                rect.y,
+                rect.width,
+                rect.height
+            );
+        }
+
+        if (force) {
+
+            console.log(
+                '[Window Manager] Workspace reflow: ' +
+                members.length +
+                ' windows | Monitor: ' +
+                index
+            );
+        }
+    }
+
+
+    _workspace_monitors_changed() {
+
+        this._cancel_workspace_resize();
+
+        this._workspace_move = null;
+
+        for (const group of new Set(
+            this._workspace_groups.values()
+        )) {
+
+            const member =
+                workspace_members(group.root)[0];
+
+            if (member)
+                group.monitor_index = member.get_monitor();
+
+            group.restore_grabbed = null;
+
+            this._queue_workspace_reflow(group, true);
+        }
+    }
+
+
+    _split_workspace(
+        popup,
+        source,
+        target,
+        monitor_index
+    ) {
+
+        if (
+            !this._workspace_can_tile(source) ||
+            !this._workspace_can_tile(target) ||
+            source === target ||
+            this._workspace_groups.has(target) ||
+            !target.located_on_workspace(
+                source.get_workspace()
+            )
+        ) {
+
+            popup.destroy();
+
+            return;
+        }
+
+        const group =
+            this._workspace_groups.get(source) ??
+            {
+                root: {window: source},
+                monitor_index,
+            };
+
+        const area =
+            Main.layoutManager.getWorkAreaForMonitor(
+                monitor_index
+            );
+
+        const part =
+            workspace_items(group.root, area)
+                .find(item => item.window === source);
+
+        if (!part) {
+
+            popup.destroy();
+
+            return;
+        }
+
+        const root = workspace_replace(
+            group.root,
+            source,
+            {
+                axis: part.rect.width >= part.rect.height
+                    ? 'x'
+                    : 'y',
+
+                ratio: 0.5,
+
+                first: {window: source},
+
+                second: {window: target},
+            }
+        );
+
+        this._apply_workspace_layout(
+            popup,
+            root,
+            monitor_index,
+            target,
+            () => {
+
+                group.root = root;
+
+                group.monitor_index = monitor_index;
+
+                group.requests = new Map();
+
+                for (const member of workspace_members(root)) {
+
+                    this._workspace_attach(
+                        member,
+                        group
+                    );
+                }
+
+                console.log(
+                    '[Window Manager] Workspace split: ' +
+                    workspace_members(root).length +
+                    ' windows'
+                );
+
+                Main.activateWindow(target);
+
+                popup.destroy();
+            }
+        );
+    }
+
+
+    _workspace_wait(operation, predicate) {
+
+        return new Promise(resolve => {
+
+            const check = () => {
+
+                if (operation.cancelled)
+                    return false;
+
+                try {
+
+                    return predicate()
+
+                        ? true
+
+                        : null;
+
+                } catch (_) {
+
+                    return false;
+                }
+            };
+
+            const immediate = check();
+
+            if (immediate !== null) {
+
+                resolve(immediate);
+
+                return;
+            }
+
+            const deadline =
+                GLib.get_monotonic_time() + 1000000;
+
+            operation.timer = GLib.timeout_add(
+                GLib.PRIORITY_DEFAULT,
+
+                16,
+
+                () => {
+
+                    const result = check();
+
+                    if (
+                        result !== null ||
+
+                        GLib.get_monotonic_time() >= deadline
+                    ) {
+
+                        operation.timer = 0;
+
+                        operation.resolve = null;
+
+                        resolve(result === true);
+
+                        return GLib.SOURCE_REMOVE;
+                    }
+
+                    return GLib.SOURCE_CONTINUE;
+                }
+            );
+
+            operation.resolve = resolve;
+        });
+    }
+
+
+    _cancel_workspace_operation() {
+
+        const operation =
+            this._workspace_operation;
+
+        if (!operation)
+            return;
+
+        operation.cancelled = true;
+
+        if (operation.timer) {
+
+            GLib.source_remove(
+                operation.timer
+            );
+
+            operation.timer = 0;
+        }
+
+        operation.resolve?.(false);
+
+        operation.resolve = null;
+    }
+
+
+    async _apply_workspace_layout(
+        popup,
+        root,
+        index,
+        focus,
+        done
+    ) {
+
+        if (this._workspace_operation) {
+
+            popup.destroy();
+
+            return;
+        }
+
+        const operation = {
+
+            cancelled: false,
+
+            timer: 0,
+
+            resolve: null,
+        };
+
+        this._workspace_operation = operation;
+
+        const destroy_id = popup.connect(
+            'destroy',
+            () => {
+
+                operation.destroyed = true;
+
+                this._cancel_workspace_operation();
+            }
+        );
+
+        const original = [];
+
+        let success = false;
+
+        let changed = false;
+
+        try {
+
+            if (!Main.layoutManager.monitors[index])
+                throw new Error('Target monitor missing');
+
+            const area =
+                Main.layoutManager.getWorkAreaForMonitor(index);
+
+            const parts =
+                workspace_items(root, area)
+                    .filter(part => part.window);
+
+            // Validate the entire layout before changing windows.
+
+            for (const {window, rect} of parts) {
+
+                if (
+                    !this._workspace_can_tile(window) ||
+
+                    !window.located_on_workspace(
+                        focus.get_workspace()
+                    )
+                ) {
+
+                    throw new Error(
+                        'Window cannot be tiled'
+                    );
+                }
+
+                const minimum =
+                    window.get_min_size();
+
+                const min_width =
+                    Array.isArray(minimum)
+
+                        ? minimum[0]
+
+                        : minimum?.width;
+
+                const min_height =
+                    Array.isArray(minimum)
+
+                        ? minimum[1]
+
+                        : minimum?.height;
+
+                if (
+                    rect.width <
+                        Math.max(1, Number(min_width) || 0) ||
+
+                    rect.height <
+                        Math.max(1, Number(min_height) || 0)
+                ) {
+
+                    throw new Error(
+                        'Window minimum size exceeds region'
+                    );
+                }
+
+                original.push({
+
+                    window,
+
+                    rect: window.get_frame_rect(),
+
+                    monitor: window.get_monitor(),
+
+                    flags: window.get_maximize_flags(),
+
+                    minimized: window.minimized,
+                });
+            }
+
+            // Move all windows onto the target display.
+
+            changed = true;
+
+            for (const item of original) {
+
+                const window = item.window;
+
+                if (item.minimized)
+                    window.unminimize();
+
+                if (item.flags)
+                    window.unmaximize();
+
+                if (item.monitor !== index)
+                    window.move_to_monitor(index);
+            }
+
+            const monitor_confirmed =
+                await this._workspace_wait(
+                    operation,
+
+                    () => parts.every(
+                        ({window}) =>
+
+                            window.get_monitor() === index &&
+
+                            !window.get_maximize_flags()
+                    )
+                );
+
+            if (!monitor_confirmed) {
+
+                throw new Error(
+                    'Monitor or maximize transition not confirmed'
+                );
+            }
+
+            // Verify the requested geometry.
+
+            const fits = (window, rect) => {
+
+                const actual =
+                    window.get_frame_rect();
+
+                return [
+
+                    'x',
+
+                    'y',
+
+                    'width',
+
+                    'height',
+
+                ].every(
+                    key =>
+                        Math.abs(
+                            actual[key] - rect[key]
+                        ) <= 2
+                );
+            };
+
+            // Apply the binary layout.
+
+            for (const {window, rect} of parts) {
+
+                if (!fits(window, rect)) {
+
+                    window.move_resize_frame(
+
+                        true,
+
+                        rect.x,
+
+                        rect.y,
+
+                        rect.width,
+
+                        rect.height
+                    );
+                }
+            }
+
+            const geometry_confirmed =
+                await this._workspace_wait(
+                    operation,
+
+                    () => parts.every(
+                        ({window, rect}) =>
+
+                            fits(window, rect)
+                    )
+                );
+
+            if (!geometry_confirmed) {
+
+                throw new Error(
+                    'Window did not accept requested geometry'
+                );
+            }
+
+            if (operation.cancelled)
+                return;
+
+            // Raise all members of the workspace.
+
+            for (const {window} of parts)
+                window.raise();
+
+            focus.raise();
+
+            this._warp_switcher_pointer(
+                focus,
+                index
+            );
+
+            console.log(
+                '[Window Manager] Workspace layout: ' +
+
+                parts.length +
+
+                ' windows | Monitor: ' +
+
+                index
+            );
+
+            success = true;
+
+        } catch (error) {
+
+            console.warn(
+                '[Window Manager] Workspace layout failed: ' +
+
+                error
+            );
+
+            // Restore the previous layout on failure where possible.
+
+            if (changed && !operation.cancelled) {
+
+                for (const item of original) {
+
+                    try {
+
+                        if (
+                            item.window.get_monitor() !==
+                            item.monitor
+                        ) {
+
+                            item.window.move_to_monitor(
+                                item.monitor
+                            );
+                        }
+
+                    } catch (_) {}
+                }
+
+                await this._workspace_wait(
+                    operation,
+
+                    () => original.every(
+                        item =>
+
+                            item.window.get_monitor() ===
+
+                            item.monitor
+                    )
+                );
+
+                if (!operation.cancelled) {
+
+                    for (const item of original) {
+
+                        try {
+
+                            const {
+                                window,
+                                rect,
+                            } = item;
+
+                            window.move_resize_frame(
+
+                                true,
+
+                                rect.x,
+
+                                rect.y,
+
+                                rect.width,
+
+                                rect.height
+                            );
+
+                            if (item.flags) {
+
+                                window.set_maximize_flags(
+                                    item.flags
+                                );
+                            }
+
+                            if (item.minimized)
+                                window.minimize();
+
+                        } catch (_) {}
+                    }
+                }
+            }
+
+        } finally {
+
+            if (!operation.destroyed)
+                popup.disconnect(destroy_id);
+
+            if (this._workspace_operation === operation)
+                this._workspace_operation = null;
+        }
+
+        if (operation.cancelled)
+            return;
+
+        try {
+
+            if (success)
+
+                done();
+
+            else
+
+                popup.destroy();
+
+        } catch (error) {
+
+            console.warn(
+                '[Window Manager] Workspace selection failed: ' +
+
+                error
+            );
+
+            popup.destroy();
+        }
+    }
+
+
+    // ========================================
+    // 7.2. Single-window monitor switching
+    // ========================================
+
+
+    // ========================================
+    // Standalone window maximization
+    // ========================================
+
+    _maximize_standalone(window) {
+
+        try {
+
+            if (
+                !window ||
+                this._workspace_groups?.has(window) ||
+                !window.get_compositor_private() ||
+                window.get_window_type() !== Meta.WindowType.NORMAL ||
+                window.get_transient_for() ||
+                window.is_fullscreen() ||
+                !window.can_maximize()
+            )
+                return false;
+
+            window.maximize();
+
+            return true;
+
+        } catch (error) {
+
+            console.warn(
+                '[Window Manager] Maximize failed: ' +
+                error
+            );
+
+            return false;
+        }
+    }
+
+
+    _enable_auto_maximize() {
+
+        this._new_window_jobs = new Map();
+
+        this._window_created_id =
+            global.display.connect(
+
+                'window-created',
+
+                (_display, window) => {
+
+                    this._queue_new_window(window);
+                }
+            );
+    }
+
+
+    _disable_auto_maximize() {
+
+        if (this._window_created_id) {
+
+            global.display.disconnect(
+                this._window_created_id
+            );
+
+            this._window_created_id = 0;
+        }
+
+        for (const window of
+            this._new_window_jobs?.keys() ?? []
+        ) {
+
+            this._forget_new_window(window);
+        }
+
+        this._new_window_jobs = null;
+    }
+
+
+    _queue_new_window(window) {
+
+        if (
+            !this._new_window_jobs ||
+            this._new_window_jobs.has(window)
+        )
+            return;
+
+        const job = {
+
+            mapped: 0,
+
+            unmanaged: 0,
+
+            idle: 0,
+        };
+
+        this._new_window_jobs.set(
+            window,
+            job
+        );
+
+        const schedule = () => {
+
+            if (!window.mapped || job.idle)
+                return;
+
+            job.idle = GLib.idle_add(
+
+                GLib.PRIORITY_DEFAULT_IDLE,
+
+                () => {
+
+                    job.idle = 0;
+
+                    this._forget_new_window(window);
+
+                    if (
+                        !window.minimized &&
+                        this._maximize_standalone(window)
+                    ) {
+
+                        console.log(
+
+                            '[Window Manager] New window maximized: ' +
+
+                            window.get_wm_class()
+                        );
+                    }
+
+                    return GLib.SOURCE_REMOVE;
+                }
+            );
+        };
+
+        try {
+
+            job.mapped = window.connect(
+
+                'notify::mapped',
+
+                schedule
+            );
+
+            job.unmanaged = window.connect(
+
+                'unmanaged',
+
+                () => {
+
+                    this._forget_new_window(window);
+                }
+            );
+
+            schedule();
+
+        } catch (error) {
+
+            this._forget_new_window(window);
+
+            console.warn(
+                '[Window Manager] New window setup failed: ' +
+                error
+            );
+        }
+    }
+
+
+    _forget_new_window(window) {
+
+        const job =
+            this._new_window_jobs?.get(window);
+
+        if (!job)
+            return;
+
+        this._new_window_jobs.delete(window);
+
+        if (job.idle)
+            GLib.source_remove(job.idle);
+
+        for (const id of [
+            job.mapped,
+            job.unmanaged,
+        ]) {
+
+            if (!id)
+                continue;
+
+            try {
+
+                window.disconnect(id);
+
+            } catch (_) {}
         }
     }
 
@@ -1394,12 +4466,15 @@ export default class WindowManager extends Extension {
         popup,
         on_complete
     ) {
-        const display =
-            global.display;
+
+        const display = global.display;
 
         let signal_id = 0;
+
         let destroy_id = 0;
+
         let timeout_id = 0;
+
         let idle_id = 0;
 
         let completed = false;
@@ -1511,16 +4586,19 @@ export default class WindowManager extends Extension {
                 return;
             }
 
-            // Cancel pending operations when popup closes.
+            // Cancel pending operations when the popup closes.
 
-            destroy_id = popup.connect('destroy', () => {
+            destroy_id = popup.connect(
+                'destroy',
+                () => {
 
-                destroy_id = 0;
+                    destroy_id = 0;
 
-                completed = true;
+                    completed = true;
 
-                cleanup();
-            });
+                    cleanup();
+                }
+            );
 
             // Listen before requesting the move.
 
@@ -1531,9 +4609,12 @@ export default class WindowManager extends Extension {
 
                     if (
                         index === monitor_index &&
+
                         moved_window === window
-                    )
+                    ) {
+
                         schedule_check();
+                    }
                 }
             );
 
@@ -1556,12 +4637,13 @@ export default class WindowManager extends Extension {
 
             console.log(
                 `[Window Manager] Move requested: ` +
+
                 `${current_monitor} -> ${monitor_index}`
             );
 
-            window.move_to_monitor(
-                monitor_index
-            );
+            window.move_to_monitor(monitor_index);
+
+            // Some windows complete the move immediately.
 
             if (check_monitor())
                 schedule_check();
@@ -1577,10 +4659,8 @@ export default class WindowManager extends Extension {
     }
 
 
-    _warp_switcher_pointer(
-        window,
-        monitor_index
-    ) {
+    _warp_switcher_pointer(window, monitor_index) {
+
         try {
 
             const monitor =
@@ -1590,40 +4670,52 @@ export default class WindowManager extends Extension {
 
             if (
                 !monitor ||
+
                 window.get_monitor() !== monitor_index
-            )
+            ) {
                 return;
+            }
 
             const geometry =
                 window.get_frame_rect();
 
-            const left = Math.max(
-                monitor.x,
-                geometry.x
-            );
+            const left =
+                Math.max(
+                    monitor.x,
+                    geometry.x
+                );
 
-            const top = Math.max(
-                monitor.y,
-                geometry.y
-            );
+            const top =
+                Math.max(
+                    monitor.y,
+                    geometry.y
+                );
 
-            const right = Math.min(
-                monitor.x + monitor.width,
-                geometry.x + geometry.width
-            );
+            const right =
+                Math.min(
+                    monitor.x + monitor.width,
 
-            const bottom = Math.min(
-                monitor.y + monitor.height,
-                geometry.y + geometry.height
-            );
+                    geometry.x + geometry.width
+                );
+
+            const bottom =
+                Math.min(
+                    monitor.y + monitor.height,
+
+                    geometry.y + geometry.height
+                );
 
             if (right <= left || bottom <= top)
                 return;
 
             this._warp_pointer({
+
                 x: left,
+
                 y: top,
+
                 width: right - left,
+
                 height: bottom - top,
             });
 
@@ -1651,17 +4743,21 @@ export default class WindowManager extends Extension {
             const panel = Main.panel;
 
             for (const [method, indicator_name] of [
+
                 ['toggleCalendar', 'dateMenu'],
+
                 ['toggleQuickSettings', 'quickSettings'],
+
             ]) {
 
-                const original =
-                    panel[method];
+                const original = panel[method];
 
-                if (typeof original !== 'function')
+                if (typeof original !== 'function') {
+
                     throw new Error(
                         `Native panel method unavailable: ${method}`
                     );
+                }
 
                 const owner = this;
 
@@ -1672,15 +4768,21 @@ export default class WindowManager extends Extension {
 
                     return owner._toggle_pointer_panel_menu(
                         indicator_name,
+
                         () => original.apply(this, args)
                     );
                 };
 
                 this._panel_menu_hooks.push({
+
                     panel,
+
                     method,
+
                     original,
+
                     replacement,
+
                     had_own,
                 });
 
@@ -1726,7 +4828,7 @@ export default class WindowManager extends Extension {
         this._panel_menu_hooks = [];
 
         for (const menu of [
-            ...(this._pointer_panel_menus?.keys() ?? [])
+            ...(this._pointer_panel_menus?.keys() ?? []),
         ]) {
 
             try {
@@ -1752,18 +4854,22 @@ export default class WindowManager extends Extension {
         indicator_name,
         native_handler
     ) {
+
         const indicator =
             Main.panel.statusArea[indicator_name];
 
-        const menu =
-            indicator?.menu;
+        const menu = indicator?.menu;
 
         if (
             Main.sessionMode.isLocked ||
+
             !indicator?.mapped ||
+
             !indicator.reactive ||
+
             !menu
         ) {
+
             native_handler();
 
             return;
@@ -1794,13 +4900,18 @@ export default class WindowManager extends Extension {
 
             if (
                 !monitor ||
+
                 !pointer ||
+
                 typeof pointer._reposition !== 'function'
             ) {
+
                 native_handler();
 
                 return;
             }
+
+            // Use the entire display rather than the usable work area.
 
             const area =
                 this._get_monitor_geometry(
@@ -1817,10 +4928,15 @@ export default class WindowManager extends Extension {
             }
 
             const anchor = new St.Widget({
+
                 width: 1,
+
                 height: 1,
+
                 reactive: false,
+
                 can_focus: false,
+
                 opacity: 0,
             });
 
@@ -1831,23 +4947,32 @@ export default class WindowManager extends Extension {
                 pointer.setPosition;
 
             const session = {
+
                 pointer,
+
                 anchor,
+
                 original_reposition,
+
                 reposition: null,
+
                 closed_id: 0,
+
                 open_state_id: 0,
+
                 monitors_id: 0,
             };
 
             this._pointer_panel_menus.set(
                 menu,
+
                 session
             );
 
             Main.uiGroup.add_child(anchor);
 
             anchor.set_position(
+
                 Math.floor(
                     area.x + area.width / 2
                 ),
@@ -1861,12 +4986,15 @@ export default class WindowManager extends Extension {
 
                 if (
                     monitor.index < 0 ||
+
                     monitor.index >= global.display.get_n_monitors()
-                )
+                ) {
                     return;
+                }
 
                 original_reposition.call(
                     this,
+
                     allocation_box
                 );
 
@@ -1899,21 +5027,28 @@ export default class WindowManager extends Extension {
 
                 while (parent) {
 
-                    const [valid, local_x, local_y] =
-                        parent.transform_stage_point(
-                            stage_x,
-                            stage_y
-                        );
+                    const [
+                        valid,
+                        local_x,
+                        local_y,
+                    ] = parent.transform_stage_point(
+                        stage_x,
+                        stage_y
+                    );
 
                     if (valid) {
 
                         allocation_box.set_origin(
+
                             Math.floor(local_x),
+
                             Math.floor(local_y)
                         );
 
                         return;
                     }
+
+                    // Only Quick Settings requires ancestor fallback.
 
                     if (indicator_name !== 'quickSettings')
                         return;
@@ -1941,9 +5076,11 @@ export default class WindowManager extends Extension {
 
                     if (
                         is_open &&
+
                         pointer._sourceActor !== anchor
-                    )
+                    ) {
                         this._restore_pointer_panel_menu(menu);
+                    }
                 }
             );
 
@@ -1963,13 +5100,18 @@ export default class WindowManager extends Extension {
                 }
             );
 
+            // Redirect only the native open call.
+
             const redirect_position = function (
                 _actor,
                 _alignment
             ) {
+
                 return original_set_position.call(
                     this,
+
                     anchor,
+
                     0.5
                 );
             };
@@ -1985,8 +5127,11 @@ export default class WindowManager extends Extension {
 
             } finally {
 
-                if (pointer.setPosition === redirect_position)
-                    pointer.setPosition = original_set_position;
+                if (pointer.setPosition === redirect_position) {
+
+                    pointer.setPosition =
+                        original_set_position;
+                }
             }
 
             if (!menu.isOpen) {
@@ -1998,6 +5143,7 @@ export default class WindowManager extends Extension {
 
             console.log(
                 `[Window Manager] Panel menu: ${indicator_name} | ` +
+
                 `Target monitor: ${monitor.index}`
             );
 
@@ -2026,9 +5172,13 @@ export default class WindowManager extends Extension {
         this._pointer_panel_menus.delete(menu);
 
         for (const [object, id] of [
+
             [menu, session.closed_id],
+
             [menu, session.open_state_id],
+
             [Main.layoutManager, session.monitors_id],
+
         ]) {
 
             if (!id)
@@ -2055,13 +5205,18 @@ export default class WindowManager extends Extension {
 
         try {
 
-            if (pointer._reposition === reposition)
-                pointer._reposition = original_reposition;
+            if (pointer._reposition === reposition) {
+
+                pointer._reposition =
+                    original_reposition;
+            }
 
             if (pointer._sourceActor === anchor) {
 
                 pointer.setPosition(
+
                     menu.sourceActor,
+
                     menu._arrowAlignment
                 );
             }
@@ -2086,16 +5241,27 @@ export default class WindowManager extends Extension {
     _enable_application_input_sources() {
 
         const state = {
+
             manager: null,
+
             settings: null,
+
             previous_per_window: false,
+
             changed_per_window: false,
+
             sources: new Map(),
+
             last_app_id: null,
+
             original: null,
+
             replacement: null,
+
             had_own: false,
+
             signals: [],
+
             idle_id: 0,
         };
 
@@ -2107,38 +5273,43 @@ export default class WindowManager extends Extension {
                 Keyboard.getInputSourceManager();
 
             state.settings = new Gio.Settings({
+
                 schema_id: 'org.gnome.desktop.input-sources',
             });
 
-            const manager =
-                state.manager;
+            const manager = state.manager;
 
             state.original =
                 manager._currentInputSourceChanged;
 
             if (typeof state.original !== 'function')
-                throw new Error(
-                    'Input source handler unavailable'
-                );
+                throw new Error('Input source handler unavailable');
 
             state.previous_per_window =
-                state.settings.get_boolean('per-window');
+                state.settings.get_boolean(
+                    'per-window'
+                );
 
             if (state.previous_per_window) {
 
                 if (!state.settings.set_boolean(
                     'per-window',
+
                     false
-                ))
+                )) {
+
                     throw new Error(
                         'Cannot disable native per-window mode'
                     );
+                }
 
                 state.changed_per_window = true;
             }
 
             state.had_own = Object.hasOwn(
+
                 manager,
+
                 '_currentInputSourceChanged'
             );
 
@@ -2148,18 +5319,26 @@ export default class WindowManager extends Extension {
                 source,
                 interactive
             ) {
+
                 let app_id = null;
+
+                // Save only explicit changes made by the user.
 
                 if (
                     interactive &&
+
                     owner._application_input_state === state &&
+
                     !Main.sessionMode.isLocked &&
+
                     !Main.overview.visible
                 ) {
+
                     try {
 
                         app_id =
                             owner._get_input_application_id() ??
+
                             state.last_app_id;
 
                     } catch (error) {
@@ -2170,22 +5349,35 @@ export default class WindowManager extends Extension {
                     }
                 }
 
-                const result = state.original.call(
-                    this,
-                    source,
-                    interactive
-                );
+                const result =
+                    state.original.call(
+
+                        this,
+
+                        source,
+
+                        interactive
+                    );
 
                 if (
                     app_id &&
+
                     source &&
+
                     owner._application_input_state === state &&
+
                     !state.settings.get_boolean('per-window')
                 ) {
-                    state.sources.set(app_id, {
-                        type: source.type,
-                        id: source.id,
-                    });
+
+                    state.sources.set(
+                        app_id,
+                        {
+
+                            type: source.type,
+
+                            id: source.id,
+                        }
+                    );
 
                     state.last_app_id = app_id;
 
@@ -2200,6 +5392,8 @@ export default class WindowManager extends Extension {
             manager._currentInputSourceChanged =
                 state.replacement;
 
+            // Preserve the active source for the currently focused app.
+
             const initial_app =
                 this._get_input_application_id();
 
@@ -2208,26 +5402,42 @@ export default class WindowManager extends Extension {
 
             if (initial_app && initial_source) {
 
-                state.last_app_id = initial_app;
+                state.last_app_id =
+                    initial_app;
 
-                state.sources.set(initial_app, {
-                    type: initial_source.type,
-                    id: initial_source.id,
-                });
+                state.sources.set(
+                    initial_app,
+                    {
+
+                        type: initial_source.type,
+
+                        id: initial_source.id,
+                    }
+                );
             }
 
             const queue = () =>
                 this._queue_application_input_source();
 
             for (const [object, signal] of [
+
                 [global.display, 'notify::focus-window'],
+
                 [manager, 'sources-changed'],
+
                 [Main.overview, 'hidden'],
+
             ]) {
 
                 state.signals.push([
+
                     object,
-                    object.connect(signal, queue),
+
+                    object.connect(
+                        signal,
+
+                        queue
+                    ),
                 ]);
             }
 
@@ -2280,21 +5490,35 @@ export default class WindowManager extends Extension {
 
         if (
             state.replacement &&
+
             manager &&
+
             manager._currentInputSourceChanged === state.replacement
         ) {
-            if (state.had_own)
-                manager._currentInputSourceChanged = state.original;
-            else
+
+            if (state.had_own) {
+
+                manager._currentInputSourceChanged =
+                    state.original;
+
+            } else {
+
                 delete manager._currentInputSourceChanged;
+            }
         }
+
+        // Restore the setting only if this extension changed it.
 
         if (
             state.changed_per_window &&
+
             !state.settings.get_boolean('per-window')
         ) {
+
             state.settings.set_boolean(
+
                 'per-window',
+
                 state.previous_per_window
             );
         }
@@ -2311,9 +5535,11 @@ export default class WindowManager extends Extension {
 
         if (
             Main.sessionMode.isLocked ||
+
             Main.overview.visible
-        )
+        ) {
             return null;
+        }
 
         const window =
             global.display.focus_window;
@@ -2323,10 +5549,15 @@ export default class WindowManager extends Extension {
 
         if (![
             Meta.WindowType.NORMAL,
+
             Meta.WindowType.DIALOG,
+
             Meta.WindowType.MODAL_DIALOG,
-        ].includes(window.get_window_type()))
+
+        ].includes(window.get_window_type())) {
+
             return null;
+        }
 
         const tracker =
             Shell.WindowTracker.get_default();
@@ -2353,7 +5584,9 @@ export default class WindowManager extends Extension {
             window.get_wm_class();
 
         return wm_class
+
             ? `wmclass:${wm_class}`
+
             : null;
     }
 
@@ -2366,30 +5599,34 @@ export default class WindowManager extends Extension {
         if (!state || state.idle_id)
             return;
 
-        state.idle_id = GLib.idle_add(
-            GLib.PRIORITY_DEFAULT_IDLE,
+        // Coalesce transient focus changes into one idle callback.
 
-            () => {
+        state.idle_id =
+            GLib.idle_add(
 
-                state.idle_id = 0;
+                GLib.PRIORITY_DEFAULT_IDLE,
 
-                if (this._application_input_state !== state)
+                () => {
+
+                    state.idle_id = 0;
+
+                    if (this._application_input_state !== state)
+                        return GLib.SOURCE_REMOVE;
+
+                    try {
+
+                        this._restore_application_input_source();
+
+                    } catch (error) {
+
+                        console.warn(
+                            `[Window Manager] Input source restore failed: ${error}`
+                        );
+                    }
+
                     return GLib.SOURCE_REMOVE;
-
-                try {
-
-                    this._restore_application_input_source();
-
-                } catch (error) {
-
-                    console.warn(
-                        `[Window Manager] Input source restore failed: ${error}`
-                    );
                 }
-
-                return GLib.SOURCE_REMOVE;
-            }
-        );
+            );
     }
 
 
@@ -2400,11 +5637,15 @@ export default class WindowManager extends Extension {
 
         if (
             !state ||
+
             state.settings.get_boolean('per-window') ||
+
             Main.sessionMode.isLocked ||
+
             Main.overview.visible
-        )
+        ) {
             return;
+        }
 
         const app_id =
             this._get_input_application_id();
@@ -2426,22 +5667,36 @@ export default class WindowManager extends Extension {
         const saved =
             state.sources.get(app_id);
 
+        // Use the first configured source for a new application.
+
         const target = saved
-            ? sources.find(source =>
-                source.type === saved.type &&
-                source.id === saved.id
+
+            ? sources.find(
+                source =>
+
+                    source.type === saved.type &&
+
+                    source.id === saved.id
             )
+
             : sources[0];
+
+        // Do not overwrite a temporarily unavailable input source.
 
         if (!target)
             return;
 
         if (!saved) {
 
-            state.sources.set(app_id, {
-                type: target.type,
-                id: target.id,
-            });
+            state.sources.set(
+                app_id,
+                {
+
+                    type: target.type,
+
+                    id: target.id,
+                }
+            );
         }
 
         const current =
@@ -2449,10 +5704,15 @@ export default class WindowManager extends Extension {
 
         if (
             current &&
+
             current.type === target.type &&
+
             current.id === target.id
-        )
+        ) {
             return;
+        }
+
+        // false = non-interactive restore.
 
         target.activate(false);
 
@@ -2472,22 +5732,26 @@ export default class WindowManager extends Extension {
 
         try {
 
-            const overview =
-                Main.overview;
+            const overview = Main.overview;
 
             const controls =
                 overview._overview?.controls;
 
             if (
                 !controls?.dash?.showAppsButton ||
+
                 typeof controls._toggleAppsPage !== 'function' ||
+
                 typeof overview.toggle !== 'function'
-            )
+            ) {
+
                 throw new Error(
                     'Native overview unavailable'
                 );
+            }
 
             const settings = new Gio.Settings({
+
                 schema_id: 'org.gnome.shell.keybindings',
             });
 
@@ -2499,54 +5763,74 @@ export default class WindowManager extends Extension {
                 Shell.ActionMode.OVERVIEW;
 
             const bindings = [
+
                 [
                     'toggle-application-view',
+
                     controls._toggleAppsPage.bind(controls),
+
                     true,
                 ],
+
                 [
                     'toggle-overview',
+
                     overview.toggle.bind(overview),
+
                     false,
                 ],
             ];
 
             for (const [name, original, apps] of bindings) {
 
-                if (!global.display.remove_keybinding(name))
+                if (!global.display.remove_keybinding(name)) {
+
                     throw new Error(
-                        `Cannot suspend native binding: ${name}`
+                        'Cannot suspend native binding: ' + name
                     );
+                }
 
                 this._overview_bindings.push({
+
                     name,
+
                     settings,
+
                     flags,
+
                     modes,
+
                     original,
                 });
 
                 Main.wm.allowKeybinding(
                     name,
+
                     Shell.ActionMode.NONE
                 );
 
                 const action = Main.wm.addKeybinding(
+
                     name,
+
                     settings,
+
                     flags,
+
                     modes,
 
                     () => this._toggle_overview_page(apps)
                 );
 
-                if (action === Meta.KeyBindingAction.NONE)
+                if (action === Meta.KeyBindingAction.NONE) {
+
                     throw new Error(
-                        `Cannot register binding: ${name}`
+                        'Cannot register binding: ' + name
                     );
+                }
 
                 console.log(
-                    `[Window Manager] Overview binding enabled: ${name}`
+                    '[Window Manager] Overview binding enabled: ' + name
                 );
             }
 
@@ -2555,7 +5839,7 @@ export default class WindowManager extends Extension {
             this._disable_overview_keybindings();
 
             console.warn(
-                `[Window Manager] Overview bindings unavailable: ${error}`
+                '[Window Manager] Overview bindings unavailable: ' + error
             );
         }
     }
@@ -2580,26 +5864,33 @@ export default class WindowManager extends Extension {
                 Main.wm.removeKeybinding(name);
 
                 const action = Main.wm.addKeybinding(
+
                     name,
+
                     settings,
+
                     flags,
+
                     modes,
+
                     original
                 );
 
-                if (action === Meta.KeyBindingAction.NONE)
+                if (action === Meta.KeyBindingAction.NONE) {
+
                     throw new Error(
-                        `Cannot restore binding: ${name}`
+                        'Cannot restore binding: ' + name
                     );
+                }
 
                 console.log(
-                    `[Window Manager] Overview binding restored: ${name}`
+                    '[Window Manager] Overview binding restored: ' + name
                 );
 
             } catch (error) {
 
                 console.error(
-                    `[Window Manager] Overview restore failed: ${error}`
+                    '[Window Manager] Overview restore failed: ' + error
                 );
             }
         }
@@ -2618,8 +5909,6 @@ export default class WindowManager extends Extension {
 
         if (!button)
             return;
-
-        // Open Overview or Application Menu.
 
         if (!overview.visible || overview.closing) {
 
@@ -2655,16 +5944,12 @@ export default class WindowManager extends Extension {
             return;
         }
 
-        // Same page -> Desktop.
-
         if (button.checked === apps) {
 
             overview.hide();
 
             return;
         }
-
-        // Switch between Overview and Application Menu.
 
         button.checked = apps;
     }
@@ -2679,8 +5964,7 @@ export default class WindowManager extends Extension {
         if (this._pointer_overview)
             return;
 
-        const lm =
-            Main.layoutManager;
+        const lm = Main.layoutManager;
 
         const [x, y] =
             global.get_pointer();
@@ -2688,10 +5972,15 @@ export default class WindowManager extends Extension {
         const monitor =
             lm.findMonitorForPoint(x, y);
 
-        // Preserve native behavior on primary monitor.
+        // Leave the native primary-monitor path untouched.
 
-        if (!monitor || monitor.index === lm.primaryIndex)
+        if (
+            !monitor ||
+
+            monitor.index === lm.primaryIndex
+        ) {
             return;
+        }
 
         const actor =
             Main.overview._overview;
@@ -2708,19 +5997,31 @@ export default class WindowManager extends Extension {
         const thumbnails =
             controls?._thumbnailsBox;
 
-        const constraint = actor?.get_constraints().find(
-            item => item.primary === true && 'index' in item
-        );
+        const constraint =
+            actor?.get_constraints().find(
+
+                item =>
+                    item.primary === true &&
+
+                    'index' in item
+            );
 
         if (
             !constraint ||
+
             !layout?._workAreaBox ||
+
             !display ||
+
             !thumbnails ||
+
             typeof thumbnails.setMonitorIndex !== 'function' ||
+
             !Workspaces.WorkspacesView ||
+
             !Workspaces.SecondaryMonitorDisplay
         ) {
+
             console.warn(
                 '[Window Manager] Pointer overview unavailable'
             );
@@ -2729,6 +6030,7 @@ export default class WindowManager extends Extension {
         }
 
         const state = {
+
             index: monitor.index,
 
             actor,
@@ -2754,9 +6056,8 @@ export default class WindowManager extends Extension {
 
             const owner = this;
 
-            // Redirect Overview work area.
-
             this._hook_pointer_overview(
+
                 state,
 
                 layout,
@@ -2777,20 +6078,23 @@ export default class WindowManager extends Extension {
                         );
 
                     this._workAreaBox.set_origin(
+
                         area.x - target.x,
+
                         area.y - target.y
                     );
 
                     this._workAreaBox.set_size(
+
                         area.width,
+
                         area.height
                     );
                 }
             );
 
-            // Build workspace views for target monitor.
-
             this._hook_pointer_overview(
+
                 state,
 
                 display,
@@ -2805,7 +6109,9 @@ export default class WindowManager extends Extension {
                     try {
 
                         owner._create_pointer_overview_views(
+
                             this,
+
                             state.index
                         );
 
@@ -2822,9 +6128,8 @@ export default class WindowManager extends Extension {
                 }
             );
 
-            // Control target workspace visibility.
-
             this._hook_pointer_overview(
+
                 state,
 
                 display,
@@ -2846,9 +6151,8 @@ export default class WindowManager extends Extension {
                 }
             );
 
-            // Correct workspace transition geometry.
-
             this._hook_pointer_overview(
+
                 state,
 
                 Workspaces.WorkspacesView.prototype,
@@ -2861,16 +6165,18 @@ export default class WindowManager extends Extension {
                         return original.call(this, box);
 
                     return owner._get_pointer_overview_boxes(
+
                         this,
+
                         box,
+
                         state.index
                     );
                 }
             );
 
-            // Restore native layout after closing.
-
             state.signals.push([
+
                 Main.overview,
 
                 Main.overview.connect(
@@ -2882,9 +6188,8 @@ export default class WindowManager extends Extension {
                 ),
             ]);
 
-            // Handle monitor configuration changes.
-
             state.signals.push([
+
                 lm,
 
                 lm.connect(
@@ -2896,13 +6201,9 @@ export default class WindowManager extends Extension {
                 ),
             ]);
 
-            // Apply target monitor.
+            constraint.index = state.index;
 
-            constraint.index =
-                state.index;
-
-            display._primaryIndex =
-                state.index;
+            display._primaryIndex = state.index;
 
             thumbnails.setMonitorIndex(
                 state.index
@@ -2935,13 +6236,16 @@ export default class WindowManager extends Extension {
         name,
         handler
     ) {
+
         const original =
             object[name];
 
-        if (typeof original !== 'function')
+        if (typeof original !== 'function') {
+
             throw new Error(
                 `Overview method unavailable: ${name}`
             );
+        }
 
         const had_own =
             Object.hasOwn(
@@ -2952,16 +6256,19 @@ export default class WindowManager extends Extension {
         const replacement = function (...args) {
 
             return handler.call(
+
                 this,
+
                 original,
+
                 ...args
             );
         };
 
-        object[name] =
-            replacement;
+        object[name] = replacement;
 
         state.hooks.push({
+
             object,
 
             name,
@@ -2979,13 +6286,13 @@ export default class WindowManager extends Extension {
         display,
         monitor_index
     ) {
+
         for (const view of display._workspacesViews)
             view.destroy();
 
         display._workspacesViews = [];
 
-        display._primaryIndex =
-            monitor_index;
+        display._primaryIndex = monitor_index;
 
         const monitors =
             Main.layoutManager.monitors;
@@ -2993,6 +6300,7 @@ export default class WindowManager extends Extension {
         for (let i = 0; i < monitors.length; i++) {
 
             const args = [
+
                 i,
 
                 display._controls,
@@ -3013,6 +6321,8 @@ export default class WindowManager extends Extension {
 
                 : new Workspaces.SecondaryMonitorDisplay(...args);
 
+            // Track ownership before attaching the actor.
+
             display._workspacesViews.push(view);
 
             if (selected) {
@@ -3021,6 +6331,7 @@ export default class WindowManager extends Extension {
                     display._primaryVisible;
 
                 display.bind_property(
+
                     'opacity',
 
                     view,
@@ -3034,9 +6345,7 @@ export default class WindowManager extends Extension {
 
             } else {
 
-                Main.layoutManager.overviewGroup.add_child(
-                    view
-                );
+                Main.layoutManager.overviewGroup.add_child(view);
             }
         }
     }
@@ -3047,6 +6356,7 @@ export default class WindowManager extends Extension {
         box,
         monitor_index
     ) {
+
         const offset =
             new Clutter.ActorBox();
 
@@ -3055,22 +6365,27 @@ export default class WindowManager extends Extension {
         );
 
         let single = offset;
+
         let all = offset;
 
         const {
             transitioning,
-
             initialState,
-
             finalState,
-        } = view._overviewAdjustment
-            .getStateTransitionParams();
+        } = view._overviewAdjustment.getStateTransitionParams();
 
         if (
             view._monitorIndex !== monitor_index ||
+
             !transitioning
-        )
-            return [single, all];
+        ) {
+
+            return [
+                single,
+
+                all,
+            ];
+        }
 
         const initial_mode =
             view._getFitModeForState(
@@ -3082,8 +6397,14 @@ export default class WindowManager extends Extension {
                 finalState
             );
 
-        if (initial_mode === final_mode)
-            return [single, all];
+        if (initial_mode === final_mode) {
+
+            return [
+                single,
+
+                all,
+            ];
+        }
 
         const initial_box =
             view._controls
@@ -3096,13 +6417,12 @@ export default class WindowManager extends Extension {
                 .copy();
 
         const [px, py] =
-            view.get_parent()
-                .allocation
-                .get_origin();
+            view.get_parent().allocation.get_origin();
 
         for (const b of [initial_box, final_box]) {
 
             b.set_origin(
+
                 b.x1 - px,
 
                 b.y1 - py
@@ -3129,7 +6449,11 @@ export default class WindowManager extends Extension {
             ];
         }
 
-        return [single, all];
+        return [
+            single,
+
+            all,
+        ];
     }
 
 
@@ -3159,8 +6483,6 @@ export default class WindowManager extends Extension {
 
         this._pointer_overview = null;
 
-        // Disconnect temporary signals.
-
         for (const [object, id] of state.signals) {
 
             try {
@@ -3175,19 +6497,13 @@ export default class WindowManager extends Extension {
             }
         }
 
-        // Restore native methods.
-
         for (const hook of state.hooks.reverse()) {
 
             const {
                 object,
-
                 name,
-
                 original,
-
                 replacement,
-
                 had_own,
             } = hook;
 
@@ -3217,27 +6533,22 @@ export default class WindowManager extends Extension {
         const primary =
             Main.layoutManager.primaryIndex;
 
-        // Restore Overview monitor constraint.
-
         restore(() => {
 
             state.constraint.primary = true;
         });
 
-        // Restore native workspace layout.
-
         restore(() => {
 
-            state.display._primaryIndex =
-                primary;
+            state.display._primaryIndex = primary;
 
-            if (primary >= 0)
+            if (primary >= 0) {
+
                 state.thumbnails.setMonitorIndex(
                     primary
                 );
+            }
         });
-
-        // Recalculate native geometry.
 
         restore(() => {
 
@@ -3269,13 +6580,17 @@ export default class WindowManager extends Extension {
 
             if (
                 !Main.screenshotUI ||
+
                 typeof Screenshot.showScreenshotUI !== 'function'
-            )
+            ) {
+
                 throw new Error(
                     'Native screenshot UI unavailable'
                 );
+            }
 
             const settings = new Gio.Settings({
+
                 schema_id: 'org.gnome.shell.keybindings',
             });
 
@@ -3286,26 +6601,33 @@ export default class WindowManager extends Extension {
                 Shell.ActionMode.ALL &
                 ~Shell.ActionMode.LOGIN_SCREEN;
 
-            // Suspend native handler without changing GSettings.
+            if (!global.display.remove_keybinding(name)) {
 
-            if (!global.display.remove_keybinding(name))
                 throw new Error(
                     'Cannot suspend screenshot binding'
                 );
+            }
 
             this._screenshot_binding = {
+
                 name,
+
                 settings,
+
                 flags,
+
                 modes,
             };
 
             Main.wm.allowKeybinding(
+
                 name,
+
                 Shell.ActionMode.NONE
             );
 
             const action = Main.wm.addKeybinding(
+
                 name,
 
                 settings,
@@ -3325,10 +6647,12 @@ export default class WindowManager extends Extension {
                 }
             );
 
-            if (action === Meta.KeyBindingAction.NONE)
+            if (action === Meta.KeyBindingAction.NONE) {
+
                 throw new Error(
                     'Cannot register screenshot binding'
                 );
+            }
 
             console.log(
                 '[Window Manager] Pointer screenshot enabled'
@@ -3369,6 +6693,7 @@ export default class WindowManager extends Extension {
             Main.wm.removeKeybinding(name);
 
             const action = Main.wm.addKeybinding(
+
                 name,
 
                 settings,
@@ -3380,10 +6705,12 @@ export default class WindowManager extends Extension {
                 Screenshot.showScreenshotUI
             );
 
-            if (action === Meta.KeyBindingAction.NONE)
+            if (action === Meta.KeyBindingAction.NONE) {
+
                 throw new Error(
                     'Cannot restore native screenshot binding'
                 );
+            }
 
             console.log(
                 '[Window Manager] Screenshot binding restored'
@@ -3406,17 +6733,22 @@ export default class WindowManager extends Extension {
         const lm =
             Main.layoutManager;
 
-        // Preserve native behavior while locked,
-        // recording or already opening.
+        // Retain native behavior while locked, recording or already opening.
 
         if (
             !ui ||
+
             Main.sessionMode.isLocked ||
+
             ui.visible ||
+
             ui._openingCoroutineInProgress ||
+
             ui._screencastInProgress ||
+
             this._pointer_screenshot
         ) {
+
             Screenshot.showScreenshotUI();
 
             return;
@@ -3430,17 +6762,18 @@ export default class WindowManager extends Extension {
                 global.get_pointer();
 
             const monitor =
-                lm.findMonitorForPoint(
-                    x,
-                    y
-                );
+                lm.findMonitorForPoint(x, y);
 
-            const constraint = ui._primaryMonitorBin
-                ?.get_constraints().find(
-                    item =>
-                        item.primary === true &&
-                        'index' in item
-                );
+            const constraint =
+                ui._primaryMonitorBin
+                    ?.get_constraints().find(
+
+                        item =>
+
+                            item.primary === true &&
+
+                            'index' in item
+                    );
 
             const area =
                 ui._areaSelector;
@@ -3453,19 +6786,27 @@ export default class WindowManager extends Extension {
 
             if (
                 !monitor ||
+
                 !constraint ||
+
                 !area ||
+
                 typeof area.getGeometry !== 'function' ||
+
                 typeof area._updateSelectionRect !== 'function' ||
+
                 !screens?.[monitor.index] ||
+
                 !windows?.[monitor.index]
             ) {
+
                 Screenshot.showScreenshotUI();
 
                 return;
             }
 
             state = {
+
                 ui,
 
                 constraint,
@@ -3479,9 +6820,12 @@ export default class WindowManager extends Extension {
                 windows,
 
                 previous_screen:
-                    screens.find(selector => selector.checked),
+                    screens.find(
+                        selector => selector.checked
+                    ),
 
                 previous_area: {
+
                     _startX: area._startX,
 
                     _startY: area._startY,
@@ -3508,36 +6852,41 @@ export default class WindowManager extends Extension {
 
             this._pointer_screenshot = state;
 
-            // Restore after Screenshot closes.
-
             state.signals.push([
+
                 ui,
 
-                ui.connect('closed', () => {
+                ui.connect(
+                    'closed',
 
-                    if (this._pointer_screenshot === state)
-                        this._restore_pointer_screenshot();
-                }),
+                    () => {
+
+                        if (this._pointer_screenshot === state)
+                            this._restore_pointer_screenshot();
+                    }
+                ),
             ]);
-
-            // Handle monitor configuration changes.
 
             state.signals.push([
+
                 lm,
 
-                lm.connect('monitors-changed', () => {
+                lm.connect(
+                    'monitors-changed',
 
-                    if (this._pointer_screenshot === state)
-                        this._restore_pointer_screenshot();
-                }),
+                    () => {
+
+                        if (this._pointer_screenshot === state)
+                            this._restore_pointer_screenshot();
+                    }
+                ),
             ]);
 
-            // Move native screenshot toolbar and close button.
+            // Move the toolbar and close button as one native container.
 
-            constraint.index =
-                monitor.index;
+            constraint.index = monitor.index;
 
-            // Update window-selection layout.
+            // Preserve native window picker padding.
 
             windows.forEach((selector, index) => {
 
@@ -3555,42 +6904,56 @@ export default class WindowManager extends Extension {
                 }
             });
 
-            // Select monitor containing the pointer.
+            // Default to the monitor containing the pointer.
 
             screens[monitor.index].checked = true;
 
-            // Preserve existing region only when entirely
-            // contained within the target monitor.
+            // Keep an existing region only when entirely
+            // on the target monitor.
 
             const [ax, ay, aw, ah] =
                 area.getGeometry();
 
             if (
                 ax < monitor.x ||
+
                 ay < monitor.y ||
+
                 ax + aw > monitor.x + monitor.width ||
+
                 ay + ah > monitor.y + monitor.height ||
+
                 aw <= 0 ||
+
                 ah <= 0
             ) {
-                // Native GNOME default selection geometry,
+
+                // Native GNOME default region,
                 // centered on the target monitor.
 
                 area._startX =
                     monitor.x +
-                    Math.floor(monitor.width * 3 / 8);
+                    Math.floor(
+                        monitor.width * 3 / 8
+                    );
 
                 area._startY =
                     monitor.y +
-                    Math.floor(monitor.height * 3 / 8);
+                    Math.floor(
+                        monitor.height * 3 / 8
+                    );
 
                 area._lastX =
                     monitor.x +
-                    Math.floor(monitor.width * 5 / 8) - 1;
+                    Math.floor(
+                        monitor.width * 5 / 8
+                    ) - 1;
 
                 area._lastY =
                     monitor.y +
-                    Math.floor(monitor.height * 5 / 8) - 1;
+                    Math.floor(
+                        monitor.height * 5 / 8
+                    ) - 1;
 
                 area._updateSelectionRect();
             }
@@ -3614,15 +6977,18 @@ export default class WindowManager extends Extension {
 
         try {
 
-            // Open the original GNOME Screenshot UI.
+            // Same native operation as Screenshot.showScreenshotUI().
 
             await ui.open();
 
             if (
                 this._pointer_screenshot === state &&
+
                 !ui.visible
-            )
+            ) {
+
                 this._restore_pointer_screenshot(true);
+            }
 
         } catch (error) {
 
@@ -3634,7 +7000,9 @@ export default class WindowManager extends Extension {
     }
 
 
-    _restore_pointer_screenshot(restore_selection = false) {
+    _restore_pointer_screenshot(
+        restore_selection = false
+    ) {
 
         const state =
             this._pointer_screenshot;
@@ -3643,8 +7011,6 @@ export default class WindowManager extends Extension {
             return;
 
         this._pointer_screenshot = null;
-
-        // Disconnect temporary signals.
 
         for (const [object, id] of state.signals) {
 
@@ -3674,8 +7040,6 @@ export default class WindowManager extends Extension {
             }
         };
 
-        // Restore native toolbar position.
-
         restore(() => {
 
             state.constraint.primary = true;
@@ -3685,14 +7049,17 @@ export default class WindowManager extends Extension {
             Main.layoutManager.monitors;
 
         const same_layout =
+
             monitors.length === state.monitors.length &&
+
             monitors.every(
                 (monitor, index) =>
+
                     monitor === state.monitors[index]
             );
 
-        // Avoid accessing destroyed selectors
-        // after monitor configuration changes.
+        // Native GNOME rebuilds selectors on hotplug.
+        // Do not touch old actors.
 
         if (same_layout) {
 
@@ -3718,9 +7085,8 @@ export default class WindowManager extends Extension {
                 });
             }
 
-            // Roll back selection only if opening failed.
-            // Preserve native last-selection behavior
-            // after a normal close.
+            // On normal close, preserve the last user-selected
+            // region and screen exactly as native GNOME does.
 
             if (restore_selection) {
 
@@ -3728,9 +7094,12 @@ export default class WindowManager extends Extension {
 
                     if (
                         state.ui._screenSelectors === state.screens &&
+
                         state.previous_screen
-                    )
+                    ) {
+
                         state.previous_screen.checked = true;
+                    }
                 });
 
                 restore(() => {
@@ -3738,7 +7107,9 @@ export default class WindowManager extends Extension {
                     if (state.ui._areaSelector === state.area) {
 
                         Object.assign(
+
                             state.area,
+
                             state.previous_area
                         );
 

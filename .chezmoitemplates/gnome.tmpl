@@ -19,6 +19,8 @@ set -e
     "windows.switch_windows"      (list $windows "switch-windows")
     "windows.switch_applications" (list $windows "switch-applications")
     "windows.close_window"        (list "org.gnome.desktop.wm.keybindings" "close")
+    "windows.split_workspace" (list $windows "switch-windows-backward")
+    "windows.detach_workspace" (list $windows "cycle-windows-backward")
 
     "media.file_manager"          (list $media "home")
     "media.lock_screen"            (list $media "screensaver")

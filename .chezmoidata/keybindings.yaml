@@ -37,7 +37,15 @@ keybindings:
     switch_windows:
       modifiers: [alt]
       key: tab
+
+    split_workspace:
+      modifiers: [alt, shift]
+      key: tab
    
+    detach_workspace:
+      modifiers: [alt, shift]
+      key: escape
+
     switch_applications:
       modifiers: [super]
       key: tab
