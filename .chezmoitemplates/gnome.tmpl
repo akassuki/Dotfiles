@@ -640,13 +640,78 @@ enable_extensions() {
 
     done
 }
+# ========================================
+# 6. Apply GNOME desktop settings
+# ========================================
 
+apply_desktop_settings() {
+
+    local settings=(
+        {{- $platform := index .platforms .chezmoi.osRelease.id }}
+
+        {{- if hasKey $platform "desktop_settings" }}
+
+            {{- if hasKey $platform.desktop_settings "gnome" }}
+
+                {{- range $schema, $keys := $platform.desktop_settings.gnome }}
+
+                    {{- range $key, $value := $keys }}
+
+        {{ $schema | quote }} {{ $key | quote }} {{ $value | quote }}
+
+                    {{- end }}
+
+                {{- end }}
+
+            {{- end }}
+
+        {{- end }}
+    )
+
+    local schema
+    local key
+    local value
+    local current
+    local i
+
+    for ((i=0; i<${#settings[@]}; i+=3)); do
+
+        schema="${settings[i]}"
+        key="${settings[i+1]}"
+        value="${settings[i+2]}"
+
+        if ! current=$(gsettings get "$schema" "$key" 2>/dev/null); then
+
+            echo "[WARN] Setting unavailable: $schema.$key"
+
+            continue
+        fi
+
+        if [[ "$current" == "$value" ]]; then
+            continue
+        fi
+
+        if gsettings set "$schema" "$key" "$value"; then
+
+            echo "[APPLY] $schema.$key"
+            echo "  Before: $current"
+            echo "  After:  $value"
+
+        else
+
+            echo "[WARN] Cannot update: $schema.$key"
+
+        fi
+
+    done
+}
 
 # ========================================
-# 6. Execute
+# 7. Execute
 # ========================================
 
 resolve_conflicts
 apply_keybindings
 apply_custom_keybindings
 enable_extensions
+apply_desktop_settings

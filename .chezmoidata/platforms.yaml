@@ -3,6 +3,14 @@ platforms:
     desktop:
       - gnome
     
+    desktop_settings:
+      gnome:
+        org.gnome.desktop.wm.preferences:
+          focus-mode: "'mouse'"
+
+        org.gnome.mutter:
+          focus-change-on-pointer-rest: "false"
+
     ignore:
       common:
         - .config/hypr
