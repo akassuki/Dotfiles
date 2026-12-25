@@ -434,6 +434,20 @@ resolve_version() {
 # Installation functions
 # ==================================================
 
+prepare_apt_ppa() {
+    local ppa="$1"
+
+    log_info "Preparing APT repository: $ppa"
+
+    if ! is_executable_available add-apt-repository; then
+        sudo apt-get update || return 1
+        sudo apt-get install -y software-properties-common || return 1
+    fi
+
+    sudo add-apt-repository --yes --no-update "$ppa" || return 1
+    sudo apt-get update || return 1
+}
+
 install_latest() {
     local manager="$1"
     local package="$2"
@@ -522,8 +536,9 @@ install_package() {
     local executable="$2"
     local package="$3"
     local version="$4"
+    local apt_ppa="$5"
 
-    shift 4
+    shift 5
 
     local manager
     local current_version
@@ -672,9 +687,18 @@ install_package() {
 
         if ! is_package_available "$manager" "$package"; then
 
-            log_skip "$manager_name: package unavailable or check failed"
+            if [[ "$manager_name" == apt && -n "$apt_ppa" ]] &&
+                prepare_apt_ppa "$apt_ppa" &&
+                is_package_available "$manager" "$package"; then
 
-            continue
+                log_info "$package: available after adding PPA"
+
+            else
+
+                log_skip "$manager_name: package unavailable or check failed"
+
+                continue
+            fi
         fi
 
         log_info "Installing latest $name via $manager_name"
@@ -731,7 +755,8 @@ install_packages() {
         {{ $name | squote }} \
         {{ $config.executable | squote }} \
         {{ $config.package | squote }} \
-        {{ default "" (get $config "version") | squote }}{{ range (default (list) (get $config "desktop")) }} \
+        {{ default "" (get $config "version") | squote }} \
+        {{ default "" (get $config "apt_ppa") | squote }}{{ range (default (list) (get $config "desktop")) }} \
         {{ . | squote }}{{ end }}
 
 {{ end }}

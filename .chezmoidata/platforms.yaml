@@ -10,6 +10,9 @@ platforms:
 
         org.gnome.mutter:
           focus-change-on-pointer-rest: "false"
+
+        org.gnome.desktop.input-sources:
+          sources: "[('xkb', 'us'), ('ibus', 'Bamboo::Us')]"
         
     ignore:
       common:
@@ -44,6 +47,17 @@ platforms:
         install_version: [flatpak, update, "--user", "-y", "--commit={target}", "{package}"]
 
     packages:
+      ibus:
+        executable: ibus
+        package: ibus
+        version: null
+
+      ibus-bamboo:
+        executable: /usr/lib/ibus-bamboo/ibus-engine-bamboo
+        package: ibus-bamboo
+        version: null
+        apt_ppa: 'ppa:bamboo-engine/ibus-bamboo'
+
       rofi:
         executable: rofi
         package: rofi
@@ -104,6 +118,18 @@ platforms:
         install_version: [flatpak, update, "--user", "-y", "--commit={target}", "{package}"]
 
     packages:
+      ibus:
+        executable: ibus
+        package: ibus
+        version: null
+        desktop: [xfce]
+
+      ibus-bamboo:
+        executable: /usr/lib/ibus-bamboo/ibus-engine-bamboo
+        package: ibus-bamboo
+        version: null
+        desktop: [xfce]
+
       rofi:
         executable: rofi
         package: rofi
