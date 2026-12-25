@@ -10,7 +10,7 @@ platforms:
 
         org.gnome.mutter:
           focus-change-on-pointer-rest: "false"
-
+        
     ignore:
       common:
         - .config/hypr

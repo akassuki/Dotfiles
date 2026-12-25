@@ -1,8 +1,16 @@
 import Gio from 'gi://Gio';
+import GObject from 'gi://GObject';
+import Shell from 'gi://Shell';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
 import Clutter from 'gi://Clutter';
 import St from 'gi://St';
+
+import * as AltTab from
+    'resource:///org/gnome/shell/ui/altTab.js';
+
+import * as Keyboard from
+    'resource:///org/gnome/shell/ui/status/keyboard.js';
 
 import * as Main from
     'resource:///org/gnome/shell/ui/main.js';
@@ -10,6 +18,10 @@ import * as Main from
 import { Extension } from
     'resource:///org/gnome/shell/extensions/extension.js';
 
+
+// ========================================
+// 1. Configuration
+// ========================================
 
 const display_label_duration = 1000;
 
@@ -27,14 +39,416 @@ const dbus_interface = `
 `;
 
 
+// ========================================
+// 2. Pointer-based switcher helpers
+// ========================================
+
+function allocate_pointer_switcher(popup, box) {
+    popup.set_allocation(box);
+
+    const monitor = popup._target_monitor;
+    const list = popup._switcherList;
+
+    if (!monitor || !list || list.get_parent() !== popup)
+        return;
+
+    const theme = popup.get_theme_node();
+
+    const left_padding = theme.get_padding(St.Side.LEFT);
+    const right_padding = theme.get_padding(St.Side.RIGHT);
+
+    const available_width = Math.max(
+        1,
+        monitor.width - left_padding - right_padding
+    );
+
+    const [, natural_height] =
+        list.get_preferred_height(available_width);
+
+    const [, natural_width] =
+        list.get_preferred_width(natural_height);
+
+    const width = Math.min(natural_width, available_width);
+    const height = Math.min(natural_height, monitor.height);
+
+    const child_box = new Clutter.ActorBox();
+
+    child_box.x1 =
+        monitor.x + left_padding +
+        Math.floor((available_width - width) / 2);
+
+    child_box.x2 = child_box.x1 + width;
+
+    child_box.y1 =
+        monitor.y +
+        Math.floor((monitor.height - height) / 2);
+
+    child_box.y2 = child_box.y1 + height;
+
+    list.allocate(child_box);
+
+    if (!popup._thumbnails)
+        return;
+
+    const icon =
+        popup._items[popup._selectedIndex];
+
+    if (!icon)
+        return;
+
+    const bottom_padding =
+        theme.get_padding(St.Side.BOTTOM);
+
+    const spacing =
+        theme.get_length('spacing');
+
+    const [icon_x] =
+        icon.get_transformed_position();
+
+    const thumbnail_center =
+        icon_x + icon.width / 2;
+
+    const [, natural_thumbnail_width] =
+        popup._thumbnails.get_preferred_width(-1);
+
+    const thumbnail_width =
+        Math.min(
+            natural_thumbnail_width,
+            available_width
+        );
+
+    const thumbnail_box = new Clutter.ActorBox();
+
+    thumbnail_box.x1 = Math.max(
+        monitor.x + left_padding,
+        Math.min(
+            Math.floor(
+                thumbnail_center - thumbnail_width / 2
+            ),
+            monitor.x + monitor.width -
+                right_padding - thumbnail_width
+        )
+    );
+
+    thumbnail_box.x2 =
+        thumbnail_box.x1 + thumbnail_width;
+
+    thumbnail_box.y1 =
+        child_box.y2 + spacing;
+
+    const available_height = Math.max(
+        1,
+        monitor.y + monitor.height -
+            bottom_padding - thumbnail_box.y1
+    );
+
+    popup._thumbnails.addClones(available_height);
+
+    const [, natural_thumbnail_height] =
+        popup._thumbnails.get_preferred_height(-1);
+
+    thumbnail_box.y2 =
+        thumbnail_box.y1 +
+        Math.min(
+            natural_thumbnail_height,
+            available_height
+        );
+
+    popup._thumbnails.allocate(thumbnail_box);
+}
+
+
+function set_pointer_icon_size(list, monitor) {
+    if (list._items.length === 0)
+        return;
+
+    let index = list._items.findIndex(
+        item => item.style_class === 'item-box'
+    );
+
+    if (index < 0)
+        index = 0;
+
+    const theme =
+        list._items[index].get_theme_node();
+
+    list._list.ensure_style();
+
+    const icon_padding =
+        theme.get_horizontal_padding();
+
+    const icon_border =
+        theme.get_border_width(St.Side.LEFT) +
+        theme.get_border_width(St.Side.RIGHT);
+
+    const [, label_height] =
+        list.icons[index].label.get_preferred_height(-1);
+
+    const icon_spacing =
+        label_height + icon_padding + icon_border;
+
+    const total_spacing =
+        list._list.spacing * (list._items.length - 1);
+
+    const parent_padding =
+        list.get_parent()
+            .get_theme_node()
+            .get_horizontal_padding();
+
+    const available_width =
+        monitor.width -
+        parent_padding -
+        list.get_theme_node().get_horizontal_padding();
+
+    const scale_factor =
+        St.ThemeContext.get_for_stage(global.stage)
+            .scale_factor;
+
+    let icon_size = Main.defaultIconSize;
+
+    if (list._items.length > 1) {
+        for (
+            let i = Main.defaultIconSizeIndex;
+            i < Main.iconSizes.length;
+            i++
+        ) {
+            icon_size = Main.iconSizes[i];
+
+            const height =
+                icon_size * scale_factor + icon_spacing;
+
+            const width =
+                height * list._items.length + total_spacing;
+
+            if (width <= available_width)
+                break;
+        }
+    }
+
+    list._iconSize = icon_size;
+
+    for (const icon of list.icons) {
+        if (icon.icon != null)
+            break;
+
+        icon.set_size(icon_size);
+    }
+}
+
+
+function complete_switcher_selection(
+    popup,
+    window,
+    activate
+) {
+    if (popup._selection_completed)
+        return;
+
+    popup._selection_completed = true;
+
+    const owner = popup._window_manager;
+    const monitor = popup._target_monitor;
+
+    try {
+        if (!window || !owner || !monitor) {
+            popup.fadeAndDestroy();
+            return;
+        }
+
+        console.log(
+            `[Window Manager] Selected: ${window.get_wm_class()} | ` +
+            `Target monitor: ${monitor.index}`
+        );
+
+        // Release modal before moving the selected window.
+
+        popup._popModal();
+        popup.hide();
+        popup.opacity = 0;
+
+        console.log(
+            '[Window Manager] Modal released'
+        );
+
+        owner._move_switcher_window(
+            window,
+            monitor.index,
+            popup,
+            success => {
+                try {
+                    popup.opacity = 0;
+
+                    if (!success) {
+                        popup.fadeAndDestroy();
+                        return;
+                    }
+
+                    if (window.minimized)
+                        window.unminimize();
+
+                    window.raise();
+
+                    owner._warp_switcher_pointer(
+                        window,
+                        monitor.index
+                    );
+
+                    activate();
+
+                } catch (error) {
+                    console.error(
+                        `[Window Manager] Switcher selection failed: ${error}`
+                    );
+
+                    if (owner._switcher_popup === popup)
+                        popup.destroy();
+                }
+            }
+        );
+
+    } catch (error) {
+        console.error(
+            `[Window Manager] Switcher selection failed: ${error}`
+        );
+
+        if (owner?._switcher_popup === popup)
+            popup.destroy();
+    }
+}
+
+
+// ========================================
+// 3. Pointer-based native switchers
+// ========================================
+
+const PointerWindowSwitcher = GObject.registerClass(
+class PointerWindowSwitcher extends AltTab.WindowSwitcherPopup {
+
+    _init(monitor, owner) {
+        super._init();
+
+        this._target_monitor = monitor;
+        this._window_manager = owner;
+        this._selection_completed = false;
+    }
+
+    vfunc_allocate(box) {
+        try {
+            allocate_pointer_switcher(this, box);
+
+        } catch (error) {
+            console.warn(
+                `[Window Manager] Window allocation: ${error}`
+            );
+
+            super.vfunc_allocate(box);
+        }
+    }
+
+    _finish(timestamp) {
+        const window =
+            this._items[this._selectedIndex]?.window;
+
+        complete_switcher_selection(
+            this,
+            window,
+            () => super._finish(timestamp)
+        );
+    }
+});
+
+
+const PointerAppSwitcher = GObject.registerClass(
+class PointerAppSwitcher extends AltTab.AppSwitcherPopup {
+
+    _init(monitor, owner) {
+        super._init();
+
+        this._target_monitor = monitor;
+        this._window_manager = owner;
+        this._selection_completed = false;
+
+        const list = this._switcherList;
+
+        const original =
+            list._setIconSize.bind(list);
+
+        list._setIconSize = () => {
+            try {
+                set_pointer_icon_size(list, monitor);
+
+            } catch (error) {
+                console.warn(
+                    `[Window Manager] Icon sizing: ${error}`
+                );
+
+                original();
+            }
+        };
+    }
+
+    vfunc_allocate(box) {
+        try {
+            allocate_pointer_switcher(this, box);
+
+        } catch (error) {
+            console.warn(
+                `[Window Manager] App allocation: ${error}`
+            );
+
+            super.vfunc_allocate(box);
+        }
+    }
+
+    _finish(timestamp) {
+        const app_icon =
+            this._items[this._selectedIndex];
+
+        const index =
+            this._currentWindow < 0
+                ? 0
+                : this._currentWindow;
+
+        const window =
+            app_icon?.cachedWindows[index];
+
+        complete_switcher_selection(
+            this,
+            window,
+            () => super._finish(timestamp)
+        );
+    }
+
+    _windowActivated(thumbnail_switcher, index) {
+        const app_icon =
+            this._items[this._selectedIndex];
+
+        const window =
+            app_icon?.cachedWindows[index];
+
+        complete_switcher_selection(
+            this,
+            window,
+            () => super._windowActivated(
+                thumbnail_switcher,
+                index
+            )
+        );
+    }
+});
+
+
+// ========================================
+// 4. Window Manager
+// ========================================
+
 export default class WindowManager extends Extension {
 
-    // ========================================
-    // 1. Extension lifecycle
-    // ========================================
+    // ====================================
+    // 4.1. Extension lifecycle
+    // ====================================
 
     enable() {
-
         this._display_labels = [];
         this._display_label_timeout = 0;
 
@@ -42,26 +456,24 @@ export default class WindowManager extends Extension {
         this._dbus_object = null;
 
         try {
-
-            this._upower = Gio.DBusProxy.new_for_bus_sync(
-                Gio.BusType.SYSTEM,
-                Gio.DBusProxyFlags.DO_NOT_AUTO_START,
-                null,
-                'org.freedesktop.UPower',
-                '/org/freedesktop/UPower',
-                'org.freedesktop.UPower',
-                null
-            );
+            this._upower =
+                Gio.DBusProxy.new_for_bus_sync(
+                    Gio.BusType.SYSTEM,
+                    Gio.DBusProxyFlags.DO_NOT_AUTO_START,
+                    null,
+                    'org.freedesktop.UPower',
+                    '/org/freedesktop/UPower',
+                    'org.freedesktop.UPower',
+                    null
+                );
 
         } catch (error) {
-
             console.warn(
                 `[Window Manager] UPower unavailable: ${error}`
             );
         }
 
         try {
-
             this._dbus_object =
                 Gio.DBusExportedObject.wrapJSObject(
                     dbus_interface,
@@ -78,8 +490,13 @@ export default class WindowManager extends Extension {
 
             this._print_displays();
 
-        } catch (error) {
+            this._enable_pointer_switchers();
 
+            this._enable_pointer_panel_menus();
+
+            this._enable_application_input_sources();
+
+        } catch (error) {
             this.disable();
 
             throw error;
@@ -88,11 +505,15 @@ export default class WindowManager extends Extension {
 
 
     disable() {
+        this._disable_application_input_sources();
+
+        this._disable_pointer_panel_menus();
+
+        this._disable_pointer_switchers();
 
         this._hide_display_labels();
 
         if (this._dbus_object) {
-
             this._dbus_object.unexport();
 
             this._dbus_object = null;
@@ -102,12 +523,11 @@ export default class WindowManager extends Extension {
     }
 
 
-    // ========================================
-    // 2. Display detection
-    // ========================================
+    // ====================================
+    // 4.2. Display detection
+    // ====================================
 
     _is_lid_closed() {
-
         if (!this._upower)
             return false;
 
@@ -121,7 +541,6 @@ export default class WindowManager extends Extension {
 
 
     _get_displays() {
-
         const monitor_manager =
             global.backend.get_monitor_manager();
 
@@ -135,14 +554,11 @@ export default class WindowManager extends Extension {
         const external_monitors = [];
 
         for (const monitor of monitors) {
-
             if (monitor.is_builtin()) {
-
                 if (!lid_closed)
                     builtin_monitors.push(monitor);
 
             } else {
-
                 external_monitors.push(monitor);
             }
         }
@@ -157,7 +573,6 @@ export default class WindowManager extends Extension {
         let display_number = 1;
 
         for (const monitor of sorted_monitors) {
-
             const number = display_number++;
 
             const connector =
@@ -206,7 +621,6 @@ export default class WindowManager extends Extension {
 
 
     _get_monitor_geometry(monitor_index) {
-
         if (
             monitor_index < 0 ||
             monitor_index >= global.display.get_n_monitors()
@@ -220,22 +634,18 @@ export default class WindowManager extends Extension {
 
         return {
             x: geometry.x,
-
             y: geometry.y,
-
             width: geometry.width,
-
             height: geometry.height,
         };
     }
 
 
-    // ========================================
-    // 3. Window detection
-    // ========================================
+    // ====================================
+    // 4.3. Window detection
+    // ====================================
 
     _get_display_windows(monitor_index) {
-
         const workspace =
             global.workspace_manager.get_active_workspace();
 
@@ -244,16 +654,13 @@ export default class WindowManager extends Extension {
 
         const valid_types = [
             Meta.WindowType.NORMAL,
-
             Meta.WindowType.DIALOG,
-
             Meta.WindowType.MODAL_DIALOG,
         ];
 
         const display_windows = [];
 
         for (const window of windows) {
-
             if (window.get_monitor() !== monitor_index)
                 continue;
 
@@ -289,11 +696,8 @@ export default class WindowManager extends Extension {
 
                 geometry: {
                     x: geometry.x,
-
                     y: geometry.y,
-
                     width: geometry.width,
-
                     height: geometry.height,
                 },
             });
@@ -306,7 +710,6 @@ export default class WindowManager extends Extension {
 
 
     _sort_windows_by_rows(windows) {
-
         const sorted_windows = [...windows].sort(
             (a, b) =>
                 a.geometry.y - b.geometry.y ||
@@ -318,7 +721,6 @@ export default class WindowManager extends Extension {
         const rows = [];
 
         for (const entry of sorted_windows) {
-
             const top =
                 entry.geometry.y;
 
@@ -328,21 +730,17 @@ export default class WindowManager extends Extension {
             let target_row = null;
 
             for (const row of rows) {
-
                 const overlap =
                     Math.min(bottom, row.bottom) -
                     Math.max(top, row.top);
 
                 if (overlap > 0) {
-
                     target_row = row;
-
                     break;
                 }
             }
 
             if (target_row) {
-
                 target_row.windows.push(entry);
 
                 target_row.top =
@@ -352,12 +750,9 @@ export default class WindowManager extends Extension {
                     Math.min(target_row.bottom, bottom);
 
             } else {
-
                 rows.push({
                     top,
-
                     bottom,
-
                     windows: [entry],
                 });
             }
@@ -366,7 +761,6 @@ export default class WindowManager extends Extension {
         const result = [];
 
         for (const row of rows) {
-
             row.windows.sort(
                 (a, b) =>
                     a.geometry.x - b.geometry.x ||
@@ -382,12 +776,11 @@ export default class WindowManager extends Extension {
     }
 
 
-    // ========================================
-    // 4. Display identification
-    // ========================================
+    // ====================================
+    // 4.4. Display identification
+    // ====================================
 
     _show_display_labels() {
-
         this._hide_display_labels();
 
         const displays =
@@ -396,24 +789,22 @@ export default class WindowManager extends Extension {
         const groups = new Map();
 
         for (const display of displays) {
-
             if (!groups.has(display.monitor_index)) {
-
                 groups.set(
                     display.monitor_index,
                     []
                 );
             }
 
-            groups.get(display.monitor_index).push(
+            groups.get(
+                display.monitor_index
+            ).push(
                 display.display_number
             );
         }
 
         try {
-
             for (const [monitor_index, numbers] of groups) {
-
                 const work_area =
                     Main.layoutManager.getWorkAreaForMonitor(
                         monitor_index
@@ -421,16 +812,14 @@ export default class WindowManager extends Extension {
 
                 const overlay = new St.Widget({
                     x_expand: true,
-
                     y_expand: true,
-
                     reactive: false,
-
                     can_focus: false,
                 });
 
                 const box = new St.BoxLayout({
-                    orientation: Clutter.Orientation.VERTICAL,
+                    orientation:
+                        Clutter.Orientation.VERTICAL,
 
                     reactive: false,
                 });
@@ -446,7 +835,6 @@ export default class WindowManager extends Extension {
                 });
 
                 box.add_child(label);
-
                 overlay.add_child(box);
 
                 Main.uiGroup.add_child(overlay);
@@ -466,9 +854,7 @@ export default class WindowManager extends Extension {
                 global.compositor.disable_unredirect();
 
                 overlay.connect('destroy', () => {
-
                     global.compositor.enable_unredirect();
-
                 });
 
                 console.log(
@@ -490,7 +876,6 @@ export default class WindowManager extends Extension {
                     display_label_duration,
 
                     () => {
-
                         this._display_label_timeout = 0;
 
                         this._hide_display_labels();
@@ -500,7 +885,6 @@ export default class WindowManager extends Extension {
                 );
 
         } catch (error) {
-
             this._hide_display_labels();
 
             throw error;
@@ -509,9 +893,7 @@ export default class WindowManager extends Extension {
 
 
     _hide_display_labels() {
-
         if (this._display_label_timeout) {
-
             GLib.source_remove(
                 this._display_label_timeout
             );
@@ -520,7 +902,6 @@ export default class WindowManager extends Extension {
         }
 
         for (const label of this._display_labels ?? []) {
-
             label.destroy();
         }
 
@@ -528,12 +909,11 @@ export default class WindowManager extends Extension {
     }
 
 
-    // ========================================
-    // 5. Display and window debugging
-    // ========================================
+    // ====================================
+    // 4.5. Display and window debugging
+    // ====================================
 
     _print_displays() {
-
         const displays =
             this._get_displays();
 
@@ -542,13 +922,10 @@ export default class WindowManager extends Extension {
         );
 
         console.log(
-            `[Window Manager] Lid closed: ${
-                this._is_lid_closed()
-            }`
+            `[Window Manager] Lid closed: ${this._is_lid_closed()}`
         );
 
         for (const display of displays) {
-
             console.log(
                 `[Window Manager] ${JSON.stringify(display)}`
             );
@@ -559,31 +936,26 @@ export default class WindowManager extends Extension {
                 );
 
             console.log(
-                `[Window Manager] Display ${
-                    display.display_number
-                } | Windows: ${windows.length}`
+                `[Window Manager] Display ${display.display_number}` +
+                ` | Windows: ${windows.length}`
             );
 
             windows.forEach((entry, index) => {
-
                 console.log(
-                    `[Window Manager] Window ${
-                        index + 1
-                    } | ${JSON.stringify(entry.geometry)}`
+                    `[Window Manager] Window ${index + 1} | ` +
+                    `${JSON.stringify(entry.geometry)}`
                 );
             });
         }
     }
 
 
-    // ========================================
-    // 6. Display focus management
-    // ========================================
+    // ====================================
+    // 4.6. Display focus management
+    // ====================================
 
     _focus_display(display_number) {
-
         try {
-
             if (
                 !Main.sessionMode.hasWindows ||
                 Main.sessionMode.isLocked ||
@@ -597,14 +969,10 @@ export default class WindowManager extends Extension {
             const target_display =
                 displays.find(
                     display =>
-                        display.display_number ===
-                        display_number
+                        display.display_number === display_number
                 );
 
-            // Display does not exist.
-
             if (!target_display) {
-
                 this._show_display_labels();
 
                 return false;
@@ -617,18 +985,12 @@ export default class WindowManager extends Extension {
                     target_display.monitor_index
                 );
 
-            // Display contains application windows.
-
             if (windows.length > 0) {
-
                 return this._focus_window(
                     windows[0].window,
-
                     target_display
                 );
             }
-
-            // Display contains no application windows.
 
             this._warp_pointer(
                 target_display.geometry
@@ -639,7 +1001,6 @@ export default class WindowManager extends Extension {
             return true;
 
         } catch (error) {
-
             console.error(
                 `[Window Manager] Focus display failed: ${error}`
             );
@@ -650,7 +1011,6 @@ export default class WindowManager extends Extension {
 
 
     _focus_window(window, display) {
-
         const timestamp =
             global.display.get_current_time_roundtrip();
 
@@ -662,37 +1022,25 @@ export default class WindowManager extends Extension {
         const monitor =
             display.geometry;
 
-        // Calculate the part of the window
-        // visible on the target display.
-
         const left =
-            Math.max(
-                geometry.x,
-                monitor.x
-            );
+            Math.max(geometry.x, monitor.x);
 
         const top =
-            Math.max(
-                geometry.y,
-                monitor.y
-            );
+            Math.max(geometry.y, monitor.y);
 
         const right =
             Math.min(
                 geometry.x + geometry.width,
-
                 monitor.x + monitor.width
             );
 
         const bottom =
             Math.min(
                 geometry.y + geometry.height,
-
                 monitor.y + monitor.height
             );
 
         if (right <= left || bottom <= top) {
-
             this._warp_pointer(monitor);
 
             return true;
@@ -700,11 +1048,8 @@ export default class WindowManager extends Extension {
 
         this._warp_pointer({
             x: left,
-
             y: top,
-
             width: right - left,
-
             height: bottom - top,
         });
 
@@ -713,7 +1058,6 @@ export default class WindowManager extends Extension {
 
 
     _warp_pointer(geometry) {
-
         const center_x =
             Math.floor(
                 geometry.x + geometry.width / 2
@@ -730,19 +1074,1288 @@ export default class WindowManager extends Extension {
 
         seat.warp_pointer(
             center_x,
-
             center_y
         );
     }
 
 
     _clear_focus() {
-
         const timestamp =
             global.display.get_current_time_roundtrip();
 
         global.display.unset_input_focus(
             timestamp
+        );
+    }
+
+
+    // ====================================
+    // 4.7. Pointer-based window switching
+    // ====================================
+
+    _enable_pointer_switchers() {
+        this._switcher_bindings = [];
+        this._switcher_popup = null;
+        this._native_switcher_handler = null;
+
+        try {
+            if (typeof Main.wm._startSwitcher !== 'function')
+                throw new Error(
+                    'Native switcher unavailable'
+                );
+
+            this._native_switcher_handler =
+                Main.wm._startSwitcher.bind(Main.wm);
+
+            const bindings = [
+                'switch-windows',
+                'switch-windows-backward',
+                'switch-applications',
+                'switch-applications-backward',
+            ];
+
+            const handler =
+                this._start_pointer_switcher.bind(this);
+
+            for (const name of bindings) {
+                if (!Meta.keybindings_set_custom_handler(
+                    name,
+                    handler
+                ))
+                    throw new Error(
+                        `Cannot register handler: ${name}`
+                    );
+
+                this._switcher_bindings.push(name);
+
+                Main.wm.allowKeybinding(
+                    name,
+
+                    Shell.ActionMode.NORMAL
+                );
+
+                console.log(
+                    `[Window Manager] Switcher enabled: ${name}`
+                );
+            }
+
+        } catch (error) {
+            this._disable_pointer_switchers();
+
+            console.warn(
+                `[Window Manager] Cannot enable switchers: ${error}`
+            );
+        }
+    }
+
+
+    _disable_pointer_switchers() {
+        try {
+            this._switcher_popup?.destroy();
+
+        } catch (error) {
+            console.warn(
+                `[Window Manager] Switcher cleanup: ${error}`
+            );
+        }
+
+        this._switcher_popup = null;
+
+        if (this._native_switcher_handler) {
+            for (const name of this._switcher_bindings ?? []) {
+                try {
+                    if (!Meta.keybindings_set_custom_handler(
+                        name,
+
+                        this._native_switcher_handler
+                    ))
+                        throw new Error(
+                            `Cannot restore handler: ${name}`
+                        );
+
+                    Main.wm.allowKeybinding(
+                        name,
+
+                        Shell.ActionMode.NORMAL
+                    );
+
+                    console.log(
+                        `[Window Manager] Switcher restored: ${name}`
+                    );
+
+                } catch (error) {
+                    console.error(
+                        `[Window Manager] Restore failed: ${error}`
+                    );
+                }
+            }
+        }
+
+        this._switcher_bindings = [];
+        this._native_switcher_handler = null;
+    }
+
+
+    _start_pointer_switcher(
+        display,
+        window,
+        event,
+        binding
+    ) {
+        let popup = null;
+
+        try {
+            const [x, y] =
+                global.get_pointer();
+
+            const monitor =
+                Main.layoutManager.findMonitorForPoint(x, y) ??
+                Main.layoutManager.primaryMonitor;
+
+            if (!monitor)
+                return;
+
+            const name =
+                binding.get_name();
+
+            const constructor =
+                name.startsWith('switch-applications')
+                    ? PointerAppSwitcher
+                    : PointerWindowSwitcher;
+
+            Main.wm._workspaceSwitcherPopup?.destroy();
+
+            this._switcher_popup?.destroy();
+
+            popup =
+                new constructor(monitor, this);
+
+            this._switcher_popup = popup;
+
+            popup.connect('destroy', () => {
+                if (this._switcher_popup === popup)
+                    this._switcher_popup = null;
+            });
+
+            Main.layoutManager.connectObject(
+                'monitors-changed',
+                () => popup.destroy(),
+                popup
+            );
+
+            console.log(
+                `[Window Manager] Switcher: ${name} | ` +
+                `Target monitor: ${monitor.index}`
+            );
+
+            if (!popup.show(
+                binding.is_reversed(),
+                name,
+                binding.get_mask()
+            )) {
+                popup.destroy();
+            }
+
+        } catch (error) {
+            if (popup && this._switcher_popup === popup)
+                popup.destroy();
+
+            console.error(
+                `[Window Manager] Switcher failed: ${error}`
+            );
+
+            this._native_switcher_handler?.(
+                display,
+                window,
+                event,
+                binding
+            );
+        }
+    }
+
+
+    _move_switcher_window(
+        window,
+        monitor_index,
+        popup,
+        on_complete
+    ) {
+        const display =
+            global.display;
+
+        let signal_id = 0;
+        let destroy_id = 0;
+        let timeout_id = 0;
+        let idle_id = 0;
+
+        let completed = false;
+
+        const cleanup = () => {
+            if (signal_id) {
+                display.disconnect(signal_id);
+
+                signal_id = 0;
+            }
+
+            if (destroy_id) {
+                popup.disconnect(destroy_id);
+
+                destroy_id = 0;
+            }
+
+            if (timeout_id) {
+                GLib.source_remove(timeout_id);
+
+                timeout_id = 0;
+            }
+
+            if (idle_id) {
+                GLib.source_remove(idle_id);
+
+                idle_id = 0;
+            }
+        };
+
+        const finish = success => {
+            if (completed)
+                return;
+
+            completed = true;
+
+            cleanup();
+
+            if (success) {
+                console.log(
+                    `[Window Manager] Monitor confirmed: ${monitor_index}`
+                );
+
+            } else {
+                console.warn(
+                    `[Window Manager] Monitor change failed: ${monitor_index}`
+                );
+            }
+
+            on_complete(success);
+        };
+
+        const check_monitor = () => {
+            try {
+                return window.get_monitor() === monitor_index;
+
+            } catch (error) {
+                return false;
+            }
+        };
+
+        const schedule_check = () => {
+            if (completed || idle_id)
+                return;
+
+            idle_id = GLib.idle_add(
+                GLib.PRIORITY_DEFAULT_IDLE,
+                () => {
+                    idle_id = 0;
+
+                    if (check_monitor())
+                        finish(true);
+
+                    return GLib.SOURCE_REMOVE;
+                }
+            );
+        };
+
+        try {
+            if (!this._get_monitor_geometry(monitor_index)) {
+                finish(false);
+                return;
+            }
+
+            const current_monitor =
+                window.get_monitor();
+
+            // Fast path.
+
+            if (current_monitor === monitor_index) {
+                finish(true);
+                return;
+            }
+
+            // Cancel pending operations when popup closes.
+
+            destroy_id = popup.connect('destroy', () => {
+                destroy_id = 0;
+
+                completed = true;
+
+                cleanup();
+            });
+
+            // Listen before requesting the move.
+
+            signal_id = display.connect(
+                'window-entered-monitor',
+
+                (_display, index, moved_window) => {
+                    if (
+                        index === monitor_index &&
+                        moved_window === window
+                    ) {
+                        schedule_check();
+                    }
+                }
+            );
+
+            // Safety timeout after selection.
+
+            timeout_id = GLib.timeout_add(
+                GLib.PRIORITY_DEFAULT,
+
+                1000,
+
+                () => {
+                    timeout_id = 0;
+
+                    finish(check_monitor());
+
+                    return GLib.SOURCE_REMOVE;
+                }
+            );
+
+            console.log(
+                `[Window Manager] Move requested: ` +
+                `${current_monitor} -> ${monitor_index}`
+            );
+
+            window.move_to_monitor(monitor_index);
+
+            if (check_monitor())
+                schedule_check();
+
+        } catch (error) {
+            console.error(
+                `[Window Manager] Move window failed: ${error}`
+            );
+
+            finish(false);
+        }
+    }
+
+
+    _warp_switcher_pointer(window, monitor_index) {
+        try {
+            const monitor =
+                this._get_monitor_geometry(
+                    monitor_index
+                );
+
+            if (
+                !monitor ||
+                window.get_monitor() !== monitor_index
+            )
+                return;
+
+            const geometry =
+                window.get_frame_rect();
+
+            const left =
+                Math.max(monitor.x, geometry.x);
+
+            const top =
+                Math.max(monitor.y, geometry.y);
+
+            const right =
+                Math.min(
+                    monitor.x + monitor.width,
+                    geometry.x + geometry.width
+                );
+
+            const bottom =
+                Math.min(
+                    monitor.y + monitor.height,
+                    geometry.y + geometry.height
+                );
+
+            if (right <= left || bottom <= top)
+                return;
+
+            this._warp_pointer({
+                x: left,
+                y: top,
+                width: right - left,
+                height: bottom - top,
+            });
+
+        } catch (error) {
+            console.warn(
+                `[Window Manager] Pointer warp failed: ${error}`
+            );
+        }
+    }
+
+
+    // ====================================
+    // 4.8. Pointer-based panel menus
+    // ====================================
+
+    _enable_pointer_panel_menus() {
+        this._pointer_panel_menus = new Map();
+
+        this._panel_menu_hooks = [];
+
+        try {
+            const panel =
+                Main.panel;
+
+            const bindings = [
+                ['toggleCalendar', 'dateMenu'],
+                ['toggleQuickSettings', 'quickSettings'],
+            ];
+
+            for (const [method, indicator_name] of bindings) {
+                const original =
+                    panel[method];
+
+                if (typeof original !== 'function')
+                    throw new Error(
+                        `Native panel method unavailable: ${method}`
+                    );
+
+                const owner =
+                    this;
+
+                const had_own =
+                    Object.hasOwn(panel, method);
+
+                const replacement = function (...args) {
+                    return owner._toggle_pointer_panel_menu(
+                        indicator_name,
+                        () => original.apply(this, args)
+                    );
+                };
+
+                this._panel_menu_hooks.push({
+                    panel,
+                    method,
+                    original,
+                    replacement,
+                    had_own,
+                });
+
+                panel[method] =
+                    replacement;
+
+                console.log(
+                    `[Window Manager] Panel hook enabled: ${method}`
+                );
+            }
+
+        } catch (error) {
+            this._disable_pointer_panel_menus();
+
+            console.warn(
+                `[Window Manager] Panel hooks unavailable: ${error}`
+            );
+        }
+    }
+
+
+    _disable_pointer_panel_menus() {
+        for (const hook of this._panel_menu_hooks ?? []) {
+            const {
+                panel,
+                method,
+                original,
+                replacement,
+                had_own,
+            } = hook;
+
+            if (panel[method] !== replacement)
+                continue;
+
+            if (had_own)
+                panel[method] = original;
+            else
+                delete panel[method];
+        }
+
+        this._panel_menu_hooks = [];
+
+        for (const menu of [
+            ...(this._pointer_panel_menus?.keys() ?? [])
+        ]) {
+            try {
+                if (menu.isOpen)
+                    menu.close();
+
+            } catch (error) {
+                console.warn(
+                    `[Window Manager] Panel close failed: ${error}`
+                );
+            }
+
+            this._restore_pointer_panel_menu(menu);
+        }
+
+        this._pointer_panel_menus = null;
+    }
+
+
+    _toggle_pointer_panel_menu(
+        indicator_name,
+        native_handler
+    ) {
+        const indicator =
+            Main.panel.statusArea[indicator_name];
+
+        const menu =
+            indicator?.menu;
+
+        if (
+            Main.sessionMode.isLocked ||
+            !indicator?.mapped ||
+            !indicator.reactive ||
+            !menu
+        ) {
+            native_handler();
+
+            return;
+        }
+
+        if (menu.isOpen) {
+            native_handler();
+
+            return;
+        }
+
+        let native_called = false;
+
+        try {
+            this._restore_pointer_panel_menu(menu);
+
+            const [x, y] =
+                global.get_pointer();
+
+            const monitor =
+                Main.layoutManager.findMonitorForPoint(x, y) ??
+                Main.layoutManager.primaryMonitor;
+
+            const pointer =
+                menu._boxPointer;
+
+            if (
+                !monitor ||
+                !pointer ||
+                typeof pointer._reposition !== 'function'
+            ) {
+                native_handler();
+
+                return;
+            }
+
+            // Use full display geometry instead of work area.
+
+            const area =
+                this._get_monitor_geometry(
+                    monitor.index
+                );
+
+            if (!area) {
+                native_called = true;
+
+                native_handler();
+
+                return;
+            }
+
+            const anchor = new St.Widget({
+                width: 1,
+                height: 1,
+                reactive: false,
+                can_focus: false,
+                opacity: 0,
+            });
+
+            const original_reposition =
+                pointer._reposition;
+
+            const original_set_position =
+                pointer.setPosition;
+
+            const session = {
+                pointer,
+                anchor,
+                original_reposition,
+                reposition: null,
+                closed_id: 0,
+                open_state_id: 0,
+                monitors_id: 0,
+            };
+
+            this._pointer_panel_menus.set(
+                menu,
+                session
+            );
+
+            Main.uiGroup.add_child(anchor);
+
+            anchor.set_position(
+                Math.floor(
+                    area.x + area.width / 2
+                ),
+
+                Math.floor(
+                    area.y + area.height / 2
+                )
+            );
+
+            session.reposition = function (allocation_box) {
+                if (
+                    monitor.index < 0 ||
+                    monitor.index >= global.display.get_n_monitors()
+                )
+                    return;
+
+                original_reposition.call(
+                    this,
+                    allocation_box
+                );
+
+                if (this._sourceActor !== anchor)
+                    return;
+
+                const geometry =
+                    global.display.get_monitor_geometry(
+                        monitor.index
+                    );
+
+                const width =
+                    allocation_box.get_width();
+
+                const height =
+                    allocation_box.get_height();
+
+                const stage_x = Math.floor(
+                    geometry.x +
+                    (geometry.width - width) / 2
+                );
+
+                const stage_y = Math.floor(
+                    geometry.y +
+                    (geometry.height - height) / 2
+                );
+
+                // Quick Settings has a zero-sized intermediate actor.
+                // Use native ancestor fallback.
+
+                let parent =
+                    this.get_parent();
+
+                while (parent) {
+                    const [valid, local_x, local_y] =
+                        parent.transform_stage_point(
+                            stage_x,
+                            stage_y
+                        );
+
+                    if (valid) {
+                        allocation_box.set_origin(
+                            Math.floor(local_x),
+                            Math.floor(local_y)
+                        );
+
+                        return;
+                    }
+
+                    // Keep Notification Center unchanged.
+
+                    if (indicator_name !== 'quickSettings')
+                        return;
+
+                    parent =
+                        parent.get_parent();
+                }
+            };
+
+            pointer._reposition =
+                session.reposition;
+
+            session.closed_id = menu.connect(
+                'menu-closed',
+                () => {
+                    this._restore_pointer_panel_menu(menu);
+                }
+            );
+
+            session.open_state_id = menu.connect(
+                'open-state-changed',
+
+                (_menu, is_open) => {
+                    if (
+                        is_open &&
+                        pointer._sourceActor !== anchor
+                    ) {
+                        this._restore_pointer_panel_menu(menu);
+                    }
+                }
+            );
+
+            session.monitors_id = Main.layoutManager.connect(
+                'monitors-changed',
+                () => {
+                    try {
+                        menu.close();
+
+                    } finally {
+                        this._restore_pointer_panel_menu(menu);
+                    }
+                }
+            );
+
+            const redirect_position = function (
+                _actor,
+                _alignment
+            ) {
+                return original_set_position.call(
+                    this,
+                    anchor,
+                    0.5
+                );
+            };
+
+            pointer.setPosition =
+                redirect_position;
+
+            try {
+                native_called = true;
+
+                native_handler();
+
+            } finally {
+                if (
+                    pointer.setPosition === redirect_position
+                ) {
+                    pointer.setPosition =
+                        original_set_position;
+                }
+            }
+
+            if (!menu.isOpen) {
+                this._restore_pointer_panel_menu(menu);
+
+                return;
+            }
+
+            console.log(
+                `[Window Manager] Panel menu: ${indicator_name} | ` +
+                `Target monitor: ${monitor.index}`
+            );
+
+        } catch (error) {
+            this._restore_pointer_panel_menu(menu);
+
+            console.error(
+                `[Window Manager] Panel menu failed: ${error}`
+            );
+
+            if (!native_called)
+                native_handler();
+        }
+    }
+
+
+    _restore_pointer_panel_menu(menu) {
+        const session =
+            this._pointer_panel_menus?.get(menu);
+
+        if (!session)
+            return;
+
+        this._pointer_panel_menus.delete(menu);
+
+        const signals = [
+            [menu, session.closed_id],
+            [menu, session.open_state_id],
+            [Main.layoutManager, session.monitors_id],
+        ];
+
+        for (const [object, id] of signals) {
+            if (!id)
+                continue;
+
+            try {
+                object.disconnect(id);
+
+            } catch (error) {
+                console.warn(
+                    `[Window Manager] Panel signal cleanup: ${error}`
+                );
+            }
+        }
+
+        const {
+            pointer,
+            anchor,
+            original_reposition,
+            reposition,
+        } = session;
+
+        try {
+            if (pointer._reposition === reposition) {
+                pointer._reposition =
+                    original_reposition;
+            }
+
+            if (pointer._sourceActor === anchor) {
+                pointer.setPosition(
+                    menu.sourceActor,
+                    menu._arrowAlignment
+                );
+            }
+
+        } catch (error) {
+            console.warn(
+                `[Window Manager] Panel position restore: ${error}`
+            );
+
+        } finally {
+            anchor.destroy();
+        }
+    }
+
+
+    // ====================================
+    // 4.9. Per-application input sources
+    // ====================================
+
+    _enable_application_input_sources() {
+        const state = {
+            manager: null,
+
+            settings: null,
+
+            previous_per_window: false,
+
+            changed_per_window: false,
+
+            sources: new Map(),
+
+            last_app_id: null,
+
+            original: null,
+
+            replacement: null,
+
+            had_own: false,
+
+            signals: [],
+
+            idle_id: 0,
+        };
+
+        this._application_input_state = state;
+
+        try {
+            state.manager =
+                Keyboard.getInputSourceManager();
+
+            state.settings = new Gio.Settings({
+                schema_id: 'org.gnome.desktop.input-sources',
+            });
+
+            const manager =
+                state.manager;
+
+            state.original =
+                manager._currentInputSourceChanged;
+
+            if (typeof state.original !== 'function')
+                throw new Error(
+                    'Input source handler unavailable'
+                );
+
+            // Remember the native GNOME setting.
+
+            state.previous_per_window =
+                state.settings.get_boolean(
+                    'per-window'
+                );
+
+            // Disable native per-window management.
+
+            if (state.previous_per_window) {
+                if (!state.settings.set_boolean(
+                    'per-window',
+                    false
+                ))
+                    throw new Error(
+                        'Cannot disable native per-window mode'
+                    );
+
+                state.changed_per_window = true;
+            }
+
+            state.had_own = Object.hasOwn(
+                manager,
+                '_currentInputSourceChanged'
+            );
+
+            const owner = this;
+
+            // Intercept explicit input source changes.
+
+            state.replacement = function (
+                source,
+                interactive
+            ) {
+                let app_id = null;
+
+                if (
+                    interactive &&
+                    owner._application_input_state === state &&
+                    !Main.sessionMode.isLocked &&
+                    !Main.overview.visible
+                ) {
+                    try {
+                        app_id =
+                            owner._get_input_application_id() ??
+                            state.last_app_id;
+
+                    } catch (error) {
+                        console.warn(
+                            `[Window Manager] Input source identity: ${error}`
+                        );
+                    }
+                }
+
+                // Preserve the original GNOME behavior.
+
+                const result = state.original.call(
+                    this,
+                    source,
+                    interactive
+                );
+
+                // Save input source only when changed by the user.
+
+                if (
+                    app_id &&
+                    source &&
+                    owner._application_input_state === state &&
+                    !state.settings.get_boolean('per-window')
+                ) {
+                    state.sources.set(app_id, {
+                        type: source.type,
+                        id: source.id,
+                    });
+
+                    state.last_app_id =
+                        app_id;
+
+                    console.log(
+                        `[Window Manager] Input source saved: ` +
+                        `${app_id} | ${source.id}`
+                    );
+                }
+
+                return result;
+            };
+
+            manager._currentInputSourceChanged =
+                state.replacement;
+
+            // Preserve the active source of the currently focused app.
+
+            const initial_app =
+                this._get_input_application_id();
+
+            const initial_source =
+                manager.currentSource;
+
+            if (initial_app && initial_source) {
+                state.last_app_id =
+                    initial_app;
+
+                state.sources.set(initial_app, {
+                    type: initial_source.type,
+                    id: initial_source.id,
+                });
+            }
+
+            // Register event-based focus monitoring.
+
+            const queue = () =>
+                this._queue_application_input_source();
+
+            const signals = [
+                [global.display, 'notify::focus-window'],
+
+                [manager, 'sources-changed'],
+
+                [Main.overview, 'hidden'],
+            ];
+
+            for (const [object, signal] of signals) {
+                state.signals.push([
+                    object,
+
+                    object.connect(
+                        signal,
+                        queue
+                    ),
+                ]);
+            }
+
+            this._queue_application_input_source();
+
+            console.log(
+                '[Window Manager] Per-application input sources enabled'
+            );
+
+        } catch (error) {
+            this._disable_application_input_sources();
+
+            console.error(
+                `[Window Manager] Input source setup failed: ${error}`
+            );
+        }
+    }
+
+
+    _disable_application_input_sources() {
+        const state =
+            this._application_input_state;
+
+        if (!state)
+            return;
+
+        this._application_input_state = null;
+
+        // Cancel pending restoration.
+
+        if (state.idle_id)
+            GLib.source_remove(state.idle_id);
+
+        // Disconnect event handlers.
+
+        for (const [object, id] of state.signals) {
+            try {
+                object.disconnect(id);
+
+            } catch (error) {
+                console.warn(
+                    `[Window Manager] Input source cleanup: ${error}`
+                );
+            }
+        }
+
+        const manager =
+            state.manager;
+
+        // Restore native input source management.
+
+        if (
+            state.replacement &&
+            manager &&
+            manager._currentInputSourceChanged === state.replacement
+        ) {
+            if (state.had_own) {
+                manager._currentInputSourceChanged =
+                    state.original;
+
+            } else {
+                delete manager._currentInputSourceChanged;
+            }
+        }
+
+        // Restore per-window only if this extension changed it.
+
+        if (
+            state.changed_per_window &&
+            !state.settings.get_boolean('per-window')
+        ) {
+            state.settings.set_boolean(
+                'per-window',
+                state.previous_per_window
+            );
+        }
+
+        state.sources.clear();
+
+        console.log(
+            '[Window Manager] Per-application input sources disabled'
+        );
+    }
+
+
+    _get_input_application_id() {
+        if (
+            Main.sessionMode.isLocked ||
+            Main.overview.visible
+        )
+            return null;
+
+        const window =
+            global.display.focus_window;
+
+        if (!window)
+            return null;
+
+        // Ignore non-application windows.
+
+        const valid_types = [
+            Meta.WindowType.NORMAL,
+
+            Meta.WindowType.DIALOG,
+
+            Meta.WindowType.MODAL_DIALOG,
+        ];
+
+        if (!valid_types.includes(
+            window.get_window_type()
+        ))
+            return null;
+
+        // Get the application identity from GNOME.
+
+        const tracker =
+            Shell.WindowTracker.get_default();
+
+        const app =
+            tracker.get_window_app(window);
+
+        if (app && !app.is_window_backed?.()) {
+            const app_id =
+                app.get_id();
+
+            if (app_id)
+                return app_id;
+        }
+
+        // Fallback for applications without desktop entries.
+
+        const gtk_id =
+            window.get_gtk_application_id();
+
+        if (gtk_id)
+            return `gtk:${gtk_id}`;
+
+        const wm_class =
+            window.get_wm_class();
+
+        return wm_class
+            ? `wmclass:${wm_class}`
+            : null;
+    }
+
+
+    _queue_application_input_source() {
+        const state =
+            this._application_input_state;
+
+        if (!state || state.idle_id)
+            return;
+
+        // Coalesce transient focus changes.
+
+        state.idle_id = GLib.idle_add(
+            GLib.PRIORITY_DEFAULT_IDLE,
+
+            () => {
+                state.idle_id = 0;
+
+                if (this._application_input_state !== state)
+                    return GLib.SOURCE_REMOVE;
+
+                try {
+                    this._restore_application_input_source();
+
+                } catch (error) {
+                    console.warn(
+                        `[Window Manager] Input source restore failed: ${error}`
+                    );
+                }
+
+                return GLib.SOURCE_REMOVE;
+            }
+        );
+    }
+
+
+    _restore_application_input_source() {
+        const state =
+            this._application_input_state;
+
+        if (
+            !state ||
+            state.settings.get_boolean('per-window') ||
+            Main.sessionMode.isLocked ||
+            Main.overview.visible
+        )
+            return;
+
+        const app_id =
+            this._get_input_application_id();
+
+        if (!app_id)
+            return;
+
+        state.last_app_id =
+            app_id;
+
+        const manager =
+            state.manager;
+
+        const sources =
+            Object.values(manager.inputSources);
+
+        if (sources.length === 0)
+            return;
+
+        const saved =
+            state.sources.get(app_id);
+
+        // Use the first configured source for new applications.
+
+        const target = saved
+            ? sources.find(source =>
+                source.type === saved.type &&
+                source.id === saved.id
+            )
+            : sources[0];
+
+        // Preserve a temporarily unavailable input source.
+
+        if (!target)
+            return;
+
+        // Initialize the new application's state.
+
+        if (!saved) {
+            state.sources.set(app_id, {
+                type: target.type,
+                id: target.id,
+            });
+        }
+
+        const current =
+            manager.currentSource;
+
+        // Avoid unnecessary input source activation.
+
+        if (
+            current &&
+            current.type === target.type &&
+            current.id === target.id
+        )
+            return;
+
+        // Restore without marking it as a user-initiated change.
+
+        target.activate(false);
+
+        console.log(
+            `[Window Manager] Input source restored: ` +
+            `${app_id} | ${target.id}`
         );
     }
 }
