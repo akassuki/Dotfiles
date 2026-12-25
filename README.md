@@ -20,7 +20,7 @@
 | Super + Esc | Đóng cửa sổ đang được focus. |
 | Super + Space | Chuyển bộ gõ hoặc ngôn ngữ nhập liệu. |
 | Super + ↑ / ↓ / ← / → | Di chuyển con trỏ và focus đến cửa sổ liền kề trong cùng nhóm. Chỉ hoạt động với nhóm có từ hai cửa sổ trở lên. |
-| Super + Shift + ↑ / ↓ / ← / → | Đổi vị trí cửa sổ đang được focus với cửa sổ liền kề trong nhóm. Trên GNOME, khi ngoài nhóm, di chuyển cửa sổ giữa các màn hình. |
+| Super + Shift + ↑ / ↓ / ← / → | Đổi vị trí cửa sổ đang được focus với cửa sổ liền kề trong nhóm. Khi ngoài nhóm, di chuyển cửa sổ giữa các màn hình. |
 | Super + 1 → 9 | Chuyển focus và con trỏ chuột đến màn hình tương ứng. |
 | Super + P | Thay đổi chế độ hiển thị nhiều màn hình. |
 | Super + E | Mở trình quản lý file. |
