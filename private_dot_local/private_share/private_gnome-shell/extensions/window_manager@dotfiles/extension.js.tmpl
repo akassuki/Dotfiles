@@ -252,6 +252,7 @@ function complete_switcher_selection(
     try {
         if (!window || !owner || !monitor) {
             popup.fadeAndDestroy();
+
             return;
         }
 
@@ -280,6 +281,7 @@ function complete_switcher_selection(
 
                     if (!success) {
                         popup.fadeAndDestroy();
+
                         return;
                     }
 
@@ -375,7 +377,10 @@ class PointerAppSwitcher extends AltTab.AppSwitcherPopup {
 
         list._setIconSize = () => {
             try {
-                set_pointer_icon_size(list, monitor);
+                set_pointer_icon_size(
+                    list,
+                    monitor
+                );
 
             } catch (error) {
                 console.warn(
@@ -573,7 +578,8 @@ export default class WindowManager extends Extension {
         let display_number = 1;
 
         for (const monitor of sorted_monitors) {
-            const number = display_number++;
+            const number =
+                display_number++;
 
             const connector =
                 monitor.get_connector();
@@ -634,8 +640,11 @@ export default class WindowManager extends Extension {
 
         return {
             x: geometry.x,
+
             y: geometry.y,
+
             width: geometry.width,
+
             height: geometry.height,
         };
     }
@@ -736,6 +745,7 @@ export default class WindowManager extends Extension {
 
                 if (overlap > 0) {
                     target_row = row;
+
                     break;
                 }
             }
@@ -744,15 +754,23 @@ export default class WindowManager extends Extension {
                 target_row.windows.push(entry);
 
                 target_row.top =
-                    Math.max(target_row.top, top);
+                    Math.max(
+                        target_row.top,
+                        top
+                    );
 
                 target_row.bottom =
-                    Math.min(target_row.bottom, bottom);
+                    Math.min(
+                        target_row.bottom,
+                        bottom
+                    );
 
             } else {
                 rows.push({
                     top,
+
                     bottom,
+
                     windows: [entry],
                 });
             }
@@ -786,7 +804,8 @@ export default class WindowManager extends Extension {
         const displays =
             this._get_displays();
 
-        const groups = new Map();
+        const groups =
+            new Map();
 
         for (const display of displays) {
             if (!groups.has(display.monitor_index)) {
@@ -812,8 +831,11 @@ export default class WindowManager extends Extension {
 
                 const overlay = new St.Widget({
                     x_expand: true,
+
                     y_expand: true,
+
                     reactive: false,
+
                     can_focus: false,
                 });
 
@@ -835,6 +857,7 @@ export default class WindowManager extends Extension {
                 });
 
                 box.add_child(label);
+
                 overlay.add_child(box);
 
                 Main.uiGroup.add_child(overlay);
@@ -972,6 +995,8 @@ export default class WindowManager extends Extension {
                         display.display_number === display_number
                 );
 
+            // Display does not exist.
+
             if (!target_display) {
                 this._show_display_labels();
 
@@ -985,12 +1010,54 @@ export default class WindowManager extends Extension {
                     target_display.monitor_index
                 );
 
+            // Display contains application windows.
+
             if (windows.length > 0) {
+                const workspace =
+                    global.workspace_manager.get_active_workspace();
+
+                const valid_windows = new Set(
+                    windows.map(entry => entry.window)
+                );
+
+                let target_window = null;
+
+                // Prioritize the most recently focused
+                // valid window on the target display.
+
+                try {
+                    const tab_type =
+                        Meta.TabList.NORMAL_ALL_MRU ??
+                        Meta.TabList.NORMAL_ALL;
+
+                    const mru_windows =
+                        global.display.get_tab_list(
+                            tab_type,
+                            workspace
+                        );
+
+                    target_window =
+                        mru_windows.find(
+                            window => valid_windows.has(window)
+                        );
+
+                } catch (error) {
+                    console.warn(
+                        `[Window Manager] MRU unavailable: ${error}`
+                    );
+                }
+
+                // Fallback to the original position-based order.
+
+                target_window ??= windows[0].window;
+
                 return this._focus_window(
-                    windows[0].window,
+                    target_window,
                     target_display
                 );
             }
+
+            // Display contains no application windows.
 
             this._warp_pointer(
                 target_display.geometry
@@ -1048,8 +1115,11 @@ export default class WindowManager extends Extension {
 
         this._warp_pointer({
             x: left,
+
             y: top,
+
             width: right - left,
+
             height: bottom - top,
         });
 
@@ -1074,6 +1144,7 @@ export default class WindowManager extends Extension {
 
         seat.warp_pointer(
             center_x,
+
             center_y
         );
     }
@@ -1192,6 +1263,7 @@ export default class WindowManager extends Extension {
         }
 
         this._switcher_bindings = [];
+
         this._native_switcher_handler = null;
     }
 
@@ -1239,7 +1311,9 @@ export default class WindowManager extends Extension {
 
             Main.layoutManager.connectObject(
                 'monitors-changed',
+
                 () => popup.destroy(),
+
                 popup
             );
 
@@ -1250,7 +1324,9 @@ export default class WindowManager extends Extension {
 
             if (!popup.show(
                 binding.is_reversed(),
+
                 name,
+
                 binding.get_mask()
             )) {
                 popup.destroy();
@@ -1266,8 +1342,11 @@ export default class WindowManager extends Extension {
 
             this._native_switcher_handler?.(
                 display,
+
                 window,
+
                 event,
+
                 binding
             );
         }
@@ -1353,6 +1432,7 @@ export default class WindowManager extends Extension {
 
             idle_id = GLib.idle_add(
                 GLib.PRIORITY_DEFAULT_IDLE,
+
                 () => {
                     idle_id = 0;
 
@@ -1367,6 +1447,7 @@ export default class WindowManager extends Extension {
         try {
             if (!this._get_monitor_geometry(monitor_index)) {
                 finish(false);
+
                 return;
             }
 
@@ -1377,6 +1458,7 @@ export default class WindowManager extends Extension {
 
             if (current_monitor === monitor_index) {
                 finish(true);
+
                 return;
             }
 
@@ -1480,8 +1562,11 @@ export default class WindowManager extends Extension {
 
             this._warp_pointer({
                 x: left,
+
                 y: top,
+
                 width: right - left,
+
                 height: bottom - top,
             });
 
@@ -1529,15 +1614,20 @@ export default class WindowManager extends Extension {
                 const replacement = function (...args) {
                     return owner._toggle_pointer_panel_menu(
                         indicator_name,
+
                         () => original.apply(this, args)
                     );
                 };
 
                 this._panel_menu_hooks.push({
                     panel,
+
                     method,
+
                     original,
+
                     replacement,
+
                     had_own,
                 });
 
@@ -1669,9 +1759,13 @@ export default class WindowManager extends Extension {
 
             const anchor = new St.Widget({
                 width: 1,
+
                 height: 1,
+
                 reactive: false,
+
                 can_focus: false,
+
                 opacity: 0,
             });
 
@@ -1683,16 +1777,23 @@ export default class WindowManager extends Extension {
 
             const session = {
                 pointer,
+
                 anchor,
+
                 original_reposition,
+
                 reposition: null,
+
                 closed_id: 0,
+
                 open_state_id: 0,
+
                 monitors_id: 0,
             };
 
             this._pointer_panel_menus.set(
                 menu,
+
                 session
             );
 
@@ -1717,6 +1818,7 @@ export default class WindowManager extends Extension {
 
                 original_reposition.call(
                     this,
+
                     allocation_box
                 );
 
@@ -1754,12 +1856,14 @@ export default class WindowManager extends Extension {
                     const [valid, local_x, local_y] =
                         parent.transform_stage_point(
                             stage_x,
+
                             stage_y
                         );
 
                     if (valid) {
                         allocation_box.set_origin(
                             Math.floor(local_x),
+
                             Math.floor(local_y)
                         );
 
@@ -1781,6 +1885,7 @@ export default class WindowManager extends Extension {
 
             session.closed_id = menu.connect(
                 'menu-closed',
+
                 () => {
                     this._restore_pointer_panel_menu(menu);
                 }
@@ -1801,6 +1906,7 @@ export default class WindowManager extends Extension {
 
             session.monitors_id = Main.layoutManager.connect(
                 'monitors-changed',
+
                 () => {
                     try {
                         menu.close();
@@ -1817,7 +1923,9 @@ export default class WindowManager extends Extension {
             ) {
                 return original_set_position.call(
                     this,
+
                     anchor,
+
                     0.5
                 );
             };
@@ -1874,7 +1982,9 @@ export default class WindowManager extends Extension {
 
         const signals = [
             [menu, session.closed_id],
+
             [menu, session.open_state_id],
+
             [Main.layoutManager, session.monitors_id],
         ];
 
@@ -1908,6 +2018,7 @@ export default class WindowManager extends Extension {
             if (pointer._sourceActor === anchor) {
                 pointer.setPosition(
                     menu.sourceActor,
+
                     menu._arrowAlignment
                 );
             }
@@ -1985,6 +2096,7 @@ export default class WindowManager extends Extension {
             if (state.previous_per_window) {
                 if (!state.settings.set_boolean(
                     'per-window',
+
                     false
                 ))
                     throw new Error(
@@ -1996,6 +2108,7 @@ export default class WindowManager extends Extension {
 
             state.had_own = Object.hasOwn(
                 manager,
+
                 '_currentInputSourceChanged'
             );
 
@@ -2027,15 +2140,17 @@ export default class WindowManager extends Extension {
                     }
                 }
 
-                // Preserve the original GNOME behavior.
+                // Preserve original GNOME behavior.
 
                 const result = state.original.call(
                     this,
+
                     source,
+
                     interactive
                 );
 
-                // Save input source only when changed by the user.
+                // Save only user-initiated changes.
 
                 if (
                     app_id &&
@@ -2045,6 +2160,7 @@ export default class WindowManager extends Extension {
                 ) {
                     state.sources.set(app_id, {
                         type: source.type,
+
                         id: source.id,
                     });
 
@@ -2063,7 +2179,7 @@ export default class WindowManager extends Extension {
             manager._currentInputSourceChanged =
                 state.replacement;
 
-            // Preserve the active source of the currently focused app.
+            // Preserve the current application's input source.
 
             const initial_app =
                 this._get_input_application_id();
@@ -2077,11 +2193,12 @@ export default class WindowManager extends Extension {
 
                 state.sources.set(initial_app, {
                     type: initial_source.type,
+
                     id: initial_source.id,
                 });
             }
 
-            // Register event-based focus monitoring.
+            // Listen only to relevant events.
 
             const queue = () =>
                 this._queue_application_input_source();
@@ -2100,6 +2217,7 @@ export default class WindowManager extends Extension {
 
                     object.connect(
                         signal,
+
                         queue
                     ),
                 ]);
@@ -2151,7 +2269,7 @@ export default class WindowManager extends Extension {
         const manager =
             state.manager;
 
-        // Restore native input source management.
+        // Restore the native input source handler.
 
         if (
             state.replacement &&
@@ -2175,6 +2293,7 @@ export default class WindowManager extends Extension {
         ) {
             state.settings.set_boolean(
                 'per-window',
+
                 state.previous_per_window
             );
         }
@@ -2200,8 +2319,6 @@ export default class WindowManager extends Extension {
         if (!window)
             return null;
 
-        // Ignore non-application windows.
-
         const valid_types = [
             Meta.WindowType.NORMAL,
 
@@ -2215,7 +2332,7 @@ export default class WindowManager extends Extension {
         ))
             return null;
 
-        // Get the application identity from GNOME.
+        // Get application identity from GNOME.
 
         const tracker =
             Shell.WindowTracker.get_default();
@@ -2328,11 +2445,12 @@ export default class WindowManager extends Extension {
         if (!target)
             return;
 
-        // Initialize the new application's state.
+        // Initialize state for new applications.
 
         if (!saved) {
             state.sources.set(app_id, {
                 type: target.type,
+
                 id: target.id,
             });
         }
@@ -2340,7 +2458,7 @@ export default class WindowManager extends Extension {
         const current =
             manager.currentSource;
 
-        // Avoid unnecessary input source activation.
+        // Avoid unnecessary input source changes.
 
         if (
             current &&
@@ -2349,7 +2467,7 @@ export default class WindowManager extends Extension {
         )
             return;
 
-        // Restore without marking it as a user-initiated change.
+        // Non-interactive restoration.
 
         target.activate(false);
 
