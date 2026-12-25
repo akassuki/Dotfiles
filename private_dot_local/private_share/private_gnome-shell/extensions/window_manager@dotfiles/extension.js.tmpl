@@ -34,6 +34,7 @@ export default class WindowManager extends Extension {
     // ========================================
 
     enable() {
+
         this._display_labels = [];
         this._display_label_timeout = 0;
 
@@ -41,6 +42,7 @@ export default class WindowManager extends Extension {
         this._dbus_object = null;
 
         try {
+
             this._upower = Gio.DBusProxy.new_for_bus_sync(
                 Gio.BusType.SYSTEM,
                 Gio.DBusProxyFlags.DO_NOT_AUTO_START,
@@ -50,13 +52,16 @@ export default class WindowManager extends Extension {
                 'org.freedesktop.UPower',
                 null
             );
+
         } catch (error) {
+
             console.warn(
                 `[Window Manager] UPower unavailable: ${error}`
             );
         }
 
         try {
+
             this._dbus_object =
                 Gio.DBusExportedObject.wrapJSObject(
                     dbus_interface,
@@ -74,17 +79,22 @@ export default class WindowManager extends Extension {
             this._print_displays();
 
         } catch (error) {
+
             this.disable();
+
             throw error;
         }
     }
 
 
     disable() {
+
         this._hide_display_labels();
 
         if (this._dbus_object) {
+
             this._dbus_object.unexport();
+
             this._dbus_object = null;
         }
 
@@ -97,6 +107,7 @@ export default class WindowManager extends Extension {
     // ========================================
 
     _is_lid_closed() {
+
         if (!this._upower)
             return false;
 
@@ -110,6 +121,7 @@ export default class WindowManager extends Extension {
 
 
     _get_displays() {
+
         const monitor_manager =
             global.backend.get_monitor_manager();
 
@@ -123,10 +135,14 @@ export default class WindowManager extends Extension {
         const external_monitors = [];
 
         for (const monitor of monitors) {
+
             if (monitor.is_builtin()) {
+
                 if (!lid_closed)
                     builtin_monitors.push(monitor);
+
             } else {
+
                 external_monitors.push(monitor);
             }
         }
@@ -141,6 +157,7 @@ export default class WindowManager extends Extension {
         let display_number = 1;
 
         for (const monitor of sorted_monitors) {
+
             const number = display_number++;
 
             const connector =
@@ -167,7 +184,9 @@ export default class WindowManager extends Extension {
 
             displays.push({
                 display_number: number,
+
                 monitor_index,
+
                 connector,
 
                 name: monitor.get_display_name(),
@@ -187,6 +206,7 @@ export default class WindowManager extends Extension {
 
 
     _get_monitor_geometry(monitor_index) {
+
         if (
             monitor_index < 0 ||
             monitor_index >= global.display.get_n_monitors()
@@ -200,8 +220,11 @@ export default class WindowManager extends Extension {
 
         return {
             x: geometry.x,
+
             y: geometry.y,
+
             width: geometry.width,
+
             height: geometry.height,
         };
     }
@@ -212,6 +235,7 @@ export default class WindowManager extends Extension {
     // ========================================
 
     _get_display_windows(monitor_index) {
+
         const workspace =
             global.workspace_manager.get_active_workspace();
 
@@ -220,7 +244,9 @@ export default class WindowManager extends Extension {
 
         const valid_types = [
             Meta.WindowType.NORMAL,
+
             Meta.WindowType.DIALOG,
+
             Meta.WindowType.MODAL_DIALOG,
         ];
 
@@ -263,8 +289,11 @@ export default class WindowManager extends Extension {
 
                 geometry: {
                     x: geometry.x,
+
                     y: geometry.y,
+
                     width: geometry.width,
+
                     height: geometry.height,
                 },
             });
@@ -277,6 +306,7 @@ export default class WindowManager extends Extension {
 
 
     _sort_windows_by_rows(windows) {
+
         const sorted_windows = [...windows].sort(
             (a, b) =>
                 a.geometry.y - b.geometry.y ||
@@ -288,6 +318,7 @@ export default class WindowManager extends Extension {
         const rows = [];
 
         for (const entry of sorted_windows) {
+
             const top =
                 entry.geometry.y;
 
@@ -303,12 +334,15 @@ export default class WindowManager extends Extension {
                     Math.max(top, row.top);
 
                 if (overlap > 0) {
+
                     target_row = row;
+
                     break;
                 }
             }
 
             if (target_row) {
+
                 target_row.windows.push(entry);
 
                 target_row.top =
@@ -318,9 +352,12 @@ export default class WindowManager extends Extension {
                     Math.min(target_row.bottom, bottom);
 
             } else {
+
                 rows.push({
                     top,
+
                     bottom,
+
                     windows: [entry],
                 });
             }
@@ -350,6 +387,7 @@ export default class WindowManager extends Extension {
     // ========================================
 
     _show_display_labels() {
+
         this._hide_display_labels();
 
         const displays =
@@ -360,6 +398,7 @@ export default class WindowManager extends Extension {
         for (const display of displays) {
 
             if (!groups.has(display.monitor_index)) {
+
                 groups.set(
                     display.monitor_index,
                     []
@@ -371,61 +410,106 @@ export default class WindowManager extends Extension {
             );
         }
 
-        const workspace =
-            global.workspace_manager.get_active_workspace();
+        try {
 
-        for (const [monitor_index, numbers] of groups) {
+            for (const [monitor_index, numbers] of groups) {
 
-            const work_area =
-                workspace.get_work_area_for_monitor(
-                    monitor_index
+                const work_area =
+                    Main.layoutManager.getWorkAreaForMonitor(
+                        monitor_index
+                    );
+
+                const overlay = new St.Widget({
+                    x_expand: true,
+
+                    y_expand: true,
+
+                    reactive: false,
+
+                    can_focus: false,
+                });
+
+                const box = new St.BoxLayout({
+                    orientation: Clutter.Orientation.VERTICAL,
+
+                    reactive: false,
+                });
+
+                const label = new St.Label({
+                    text: numbers.join(' '),
+
+                    style_class: 'osd-monitor-label',
+
+                    reactive: false,
+
+                    can_focus: false,
+                });
+
+                box.add_child(label);
+
+                overlay.add_child(box);
+
+                Main.uiGroup.add_child(overlay);
+
+                this._display_labels.push(overlay);
+
+                Main.uiGroup.set_child_above_sibling(
+                    overlay,
+                    null
                 );
 
-            const label = new St.Label({
-                text: numbers.join(' '),
+                box.set_position(
+                    work_area.x + 12,
+                    work_area.y + 12
+                );
 
-                style_class: 'osd-monitor-label',
+                global.compositor.disable_unredirect();
 
-                reactive: false,
+                overlay.connect('destroy', () => {
 
-                can_focus: false,
-            });
+                    global.compositor.enable_unredirect();
 
-            Main.uiGroup.add_child(label);
+                });
 
-            Main.uiGroup.set_child_above_sibling(
-                label,
-                null
-            );
+                console.log(
+                    `[Window Manager] Display label: ` +
+                    `${numbers.join(' ')} | ` +
+                    `Monitor: ${monitor_index} | ` +
+                    `X: ${work_area.x} | ` +
+                    `Y: ${work_area.y}`
+                );
+            }
 
-            label.set_position(
-                work_area.x,
-                work_area.y
-            );
+            if (this._display_labels.length === 0)
+                return;
 
-            this._display_labels.push(label);
+            this._display_label_timeout =
+                GLib.timeout_add(
+                    GLib.PRIORITY_DEFAULT,
+
+                    display_label_duration,
+
+                    () => {
+
+                        this._display_label_timeout = 0;
+
+                        this._hide_display_labels();
+
+                        return GLib.SOURCE_REMOVE;
+                    }
+                );
+
+        } catch (error) {
+
+            this._hide_display_labels();
+
+            throw error;
         }
-
-        if (this._display_labels.length === 0)
-            return;
-
-        this._display_label_timeout =
-            GLib.timeout_add(
-                GLib.PRIORITY_DEFAULT,
-                display_label_duration,
-
-                () => {
-                    this._display_label_timeout = 0;
-
-                    this._hide_display_labels();
-
-                    return GLib.SOURCE_REMOVE;
-                }
-            );
     }
 
 
     _hide_display_labels() {
+
         if (this._display_label_timeout) {
 
             GLib.source_remove(
@@ -436,6 +520,7 @@ export default class WindowManager extends Extension {
         }
 
         for (const label of this._display_labels ?? []) {
+
             label.destroy();
         }
 
@@ -448,6 +533,7 @@ export default class WindowManager extends Extension {
     // ========================================
 
     _print_displays() {
+
         const displays =
             this._get_displays();
 
@@ -495,6 +581,7 @@ export default class WindowManager extends Extension {
     // ========================================
 
     _focus_display(display_number) {
+
         try {
 
             if (
@@ -517,6 +604,7 @@ export default class WindowManager extends Extension {
             // Display does not exist.
 
             if (!target_display) {
+
                 this._show_display_labels();
 
                 return false;
@@ -535,6 +623,7 @@ export default class WindowManager extends Extension {
 
                 return this._focus_window(
                     windows[0].window,
+
                     target_display
                 );
             }
@@ -577,20 +666,28 @@ export default class WindowManager extends Extension {
         // visible on the target display.
 
         const left =
-            Math.max(geometry.x, monitor.x);
+            Math.max(
+                geometry.x,
+                monitor.x
+            );
 
         const top =
-            Math.max(geometry.y, monitor.y);
+            Math.max(
+                geometry.y,
+                monitor.y
+            );
 
         const right =
             Math.min(
                 geometry.x + geometry.width,
+
                 monitor.x + monitor.width
             );
 
         const bottom =
             Math.min(
                 geometry.y + geometry.height,
+
                 monitor.y + monitor.height
             );
 
@@ -603,8 +700,11 @@ export default class WindowManager extends Extension {
 
         this._warp_pointer({
             x: left,
+
             y: top,
+
             width: right - left,
+
             height: bottom - top,
         });
 
@@ -630,6 +730,7 @@ export default class WindowManager extends Extension {
 
         seat.warp_pointer(
             center_x,
+
             center_y
         );
     }

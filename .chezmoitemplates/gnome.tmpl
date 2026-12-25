@@ -97,25 +97,35 @@ declare -A commands=(
     [keybindings_help]="$HOME/.local/bin/custom_actions keybindings_help"
 )
 
-active_custom_bindings=()
+active_custom_bindings=(
+    {{- range $action, $config := .keybindings.custom }}
 
-for ((i=0; i<${#custom_bindings[@]}; i+=3)); do
-    action="${custom_bindings[i]}"
-    name="${custom_bindings[i+1]}"
-    binding="${custom_bindings[i+2]}"
-    command="${commands[$action]:-}"
+        {{- if hasKey $config "key_range" }}
 
-    if [[ -z "$command" ]]; then
-        continue
-    fi
+            {{- $start := int (index $config.key_range 0) }}
+            {{- $end := int (index $config.key_range 1) }}
 
-    active_custom_bindings+=(
-        "$action"
-        "$name"
-        "$binding"
-        "$command"
-    )
-done
+            {{- range $number := untilStep $start (int (add1 $end)) 1 }}
+
+                {{- $name := printf "%s_%d" $action $number }}
+
+                {{- $generated := dict
+                    "modifiers" $config.modifiers
+                    "key" (printf "%d" $number)
+                }}
+
+    "{{ $name }}" "{{ title (replace "_" " " $name) }}" "{{ template "convert_keybinding" $generated }}" "'$HOME/.local/bin/custom_actions' {{ $action }} {{ $number }}"
+
+            {{- end }}
+
+        {{- else }}
+
+    "{{ $action }}" "{{ title (replace "_" " " $action) }}" "{{ template "convert_keybinding" $config }}" "'$HOME/.local/bin/custom_actions' {{ $action }}"
+
+        {{- end }}
+
+    {{- end }}
+)
 
 # ========================================
 # 2. Resolve GNOME keybinding conflicts
@@ -128,6 +138,7 @@ resolve_conflicts() {
         "org.gnome.settings-daemon.plugins.media-keys"
         "org.gnome.mutter.keybindings"
         "org.gnome.mutter.wayland.keybindings"
+        "org.gnome.shell.extensions.dash-to-dock"
     )
 
     /usr/bin/python3 - \

@@ -105,6 +105,10 @@ keybindings:
       modifiers: [super]
       key: h
 
+    focus_display:
+      modifiers: [super]
+      key_range: [1,9]
+
   # ========================================
   # Terminal
   # ========================================

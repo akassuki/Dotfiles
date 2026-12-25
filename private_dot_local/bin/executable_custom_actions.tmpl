@@ -49,6 +49,7 @@ close_on_focus_loss() (
     trap 'exit 0' TERM INT
 
     while IFS= read -r event <&3; do
+
         window_id="${event##* }"
 
         window_pid=$(
@@ -57,14 +58,19 @@ close_on_focus_loss() (
         ) || window_pid=""
 
         if [[ "$window_pid" == "$target_pid" ]]; then
+
             if [[ "$focused" == false ]]; then
+
                 wmctrl -i -r "$window_id" \
                     -b add,skip_taskbar,skip_pager || true
 
                 focused=true
             fi
+
         elif [[ "$focused" == true ]]; then
+
             kill "$target_pid" 2>/dev/null || true
+
             break
         fi
     done
@@ -93,6 +99,7 @@ show_menu() {
 # ========================================
 
 browser_menu() {
+
     show_menu \
         -show drun \
         -drun-categories WebBrowser \
@@ -100,7 +107,9 @@ browser_menu() {
         -p "Browser"
 }
 
+
 clipboard_history() {
+
     python3 - <<'PY'
 import subprocess
 
@@ -171,7 +180,9 @@ if not success:
 PY
 }
 
+
 clipboard_menu() {
+
     show_menu \
         -dmenu \
         -i \
@@ -201,19 +212,44 @@ clipboard_menu() {
         '
 }
 
+
 keybindings_help() {
+
     local shortcuts
 
     shortcuts=$(cat <<'EOF'
-{{- range $group, $actions := .keybindings }}
-{{- range $action, $config := $actions }}
-{{- $keys := list }}
-{{- range $modifier := $config.modifiers }}
-{{- $keys = append $keys (title $modifier) }}
-{{- end }}
-{{- $keys = append $keys (title $config.key) }}
-{{ printf "%-30s %s" (title (replace "_" " " $action)) (join " + " $keys) }}
-{{- end }}
+{{- range $group, $actions := .keybindings -}}
+{{- range $action, $config := $actions -}}
+
+    {{- $modifiers := list -}}
+
+    {{- range $modifier := $config.modifiers -}}
+        {{- $modifiers = append $modifiers (title $modifier) -}}
+    {{- end -}}
+
+    {{- if hasKey $config "key_range" -}}
+
+        {{- $start := int (index $config.key_range 0) -}}
+        {{- $end := int (index $config.key_range 1) -}}
+
+        {{- range $number := untilStep $start (int (add1 $end)) 1 -}}
+
+            {{- $name := printf "%s_%d" $action $number -}}
+            {{- $keys := append $modifiers (printf "%d" $number) -}}
+
+            {{- printf "\n%-30s %s" (title (replace "_" " " $name)) (join " + " $keys) -}}
+
+        {{- end -}}
+
+    {{- else -}}
+
+        {{- $keys := append $modifiers (title $config.key) -}}
+
+        {{- printf "\n%-30s %s" (title (replace "_" " " $action)) (join " + " $keys) -}}
+
+    {{- end -}}
+
+{{- end -}}
 {{- end }}
 EOF
     )
@@ -248,6 +284,36 @@ EOF
 }
 
 
+focus_display() {
+
+    local display_number="${1:-}"
+
+    if [[ $# -ne 1 || ! "$display_number" =~ ^[1-9][0-9]*$ ]] ||
+        [[ ${#display_number} -gt 10 ]] ||
+        (( display_number > 4294967295 )); then
+
+        echo "[ERROR] Invalid display number" >&2
+
+        return 1
+    fi
+
+    if ! is_desktop gnome; then
+
+        echo "[WARN] Window Manager is not supported on this desktop" >&2
+
+        return 1
+    fi
+
+    gdbus call \
+        --session \
+        --timeout 5 \
+        --dest org.gnome.Shell \
+        --object-path /org/dotfiles/window_manager \
+        --method org.dotfiles.WindowManager.FocusDisplay \
+        "$display_number" > /dev/null
+}
+
+
 # ========================================
 # 3. Action dispatcher
 # ========================================
@@ -257,18 +323,24 @@ declare -A actions=(
     [clipboard_history]="clipboard_history"
     [clipboard_menu]="clipboard_menu"
     [keybindings_help]="keybindings_help"
+    [focus_display]="focus_display"
 )
 
 main() {
+
     local action="${1:-}"
 
     if [[ -z "$action" ]]; then
+
         echo "[ERROR] No action specified" >&2
+
         return 1
     fi
 
     if [[ -z "${actions[$action]:-}" ]]; then
+
         echo "[ERROR] Unknown action: $action" >&2
+
         return 1
     fi
 
