@@ -1,5 +1,5 @@
 README.md
-check.sh
+install.sh
 
 {{- $os := .chezmoi.osRelease.id }}
 {{- $desktops := splitList ":" (lower (env "XDG_CURRENT_DESKTOP")) }}
