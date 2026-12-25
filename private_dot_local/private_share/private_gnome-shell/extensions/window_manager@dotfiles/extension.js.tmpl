@@ -18,6 +18,9 @@ import * as OverviewControls from
 import * as Workspaces from
     'resource:///org/gnome/shell/ui/workspacesView.js';
 
+import * as Screenshot from
+    'resource:///org/gnome/shell/ui/screenshot.js';
+
 import * as Main from
     'resource:///org/gnome/shell/ui/main.js';
 
@@ -517,6 +520,8 @@ export default class WindowManager extends Extension {
 
             this._enable_overview_keybindings();
 
+            this._enable_pointer_screenshot();
+
             this._enable_application_input_sources();
 
         } catch (error) {
@@ -531,6 +536,8 @@ export default class WindowManager extends Extension {
     disable() {
 
         this._disable_application_input_sources();
+
+        this._disable_pointer_screenshot();
 
         this._disable_overview_keybindings();
 
@@ -2681,7 +2688,7 @@ export default class WindowManager extends Extension {
         const monitor =
             lm.findMonitorForPoint(x, y);
 
-        // Keep native behavior on primary monitor.
+        // Preserve native behavior on primary monitor.
 
         if (!monitor || monitor.index === lm.primaryIndex)
             return;
@@ -2972,8 +2979,6 @@ export default class WindowManager extends Extension {
         display,
         monitor_index
     ) {
-        // Remove existing workspace views.
-
         for (const view of display._workspacesViews)
             view.destroy();
 
@@ -3007,8 +3012,6 @@ export default class WindowManager extends Extension {
                 ? new Workspaces.WorkspacesView(...args)
 
                 : new Workspaces.SecondaryMonitorDisplay(...args);
-
-            // Track ownership before attaching actor.
 
             display._workspacesViews.push(view);
 
@@ -3247,6 +3250,506 @@ export default class WindowManager extends Extension {
 
         console.log(
             '[Window Manager] Pointer overview restored'
+        );
+    }
+
+
+    // ========================================
+    // 12. Pointer-based Screenshot
+    // ========================================
+
+    _enable_pointer_screenshot() {
+
+        this._screenshot_binding = null;
+
+        const name =
+            'show-screenshot-ui';
+
+        try {
+
+            if (
+                !Main.screenshotUI ||
+                typeof Screenshot.showScreenshotUI !== 'function'
+            )
+                throw new Error(
+                    'Native screenshot UI unavailable'
+                );
+
+            const settings = new Gio.Settings({
+                schema_id: 'org.gnome.shell.keybindings',
+            });
+
+            const flags =
+                Meta.KeyBindingFlags.IGNORE_AUTOREPEAT;
+
+            const modes =
+                Shell.ActionMode.ALL &
+                ~Shell.ActionMode.LOGIN_SCREEN;
+
+            // Suspend native handler without changing GSettings.
+
+            if (!global.display.remove_keybinding(name))
+                throw new Error(
+                    'Cannot suspend screenshot binding'
+                );
+
+            this._screenshot_binding = {
+                name,
+                settings,
+                flags,
+                modes,
+            };
+
+            Main.wm.allowKeybinding(
+                name,
+                Shell.ActionMode.NONE
+            );
+
+            const action = Main.wm.addKeybinding(
+                name,
+
+                settings,
+
+                flags,
+
+                modes,
+
+                () => {
+
+                    this._open_pointer_screenshot().catch(error => {
+
+                        console.error(
+                            `[Window Manager] Screenshot open failed: ${error}`
+                        );
+                    });
+                }
+            );
+
+            if (action === Meta.KeyBindingAction.NONE)
+                throw new Error(
+                    'Cannot register screenshot binding'
+                );
+
+            console.log(
+                '[Window Manager] Pointer screenshot enabled'
+            );
+
+        } catch (error) {
+
+            this._disable_pointer_screenshot();
+
+            console.warn(
+                `[Window Manager] Pointer screenshot unavailable: ${error}`
+            );
+        }
+    }
+
+
+    _disable_pointer_screenshot() {
+
+        this._restore_pointer_screenshot();
+
+        const binding =
+            this._screenshot_binding;
+
+        if (!binding)
+            return;
+
+        this._screenshot_binding = null;
+
+        const {
+            name,
+            settings,
+            flags,
+            modes,
+        } = binding;
+
+        try {
+
+            Main.wm.removeKeybinding(name);
+
+            const action = Main.wm.addKeybinding(
+                name,
+
+                settings,
+
+                flags,
+
+                modes,
+
+                Screenshot.showScreenshotUI
+            );
+
+            if (action === Meta.KeyBindingAction.NONE)
+                throw new Error(
+                    'Cannot restore native screenshot binding'
+                );
+
+            console.log(
+                '[Window Manager] Screenshot binding restored'
+            );
+
+        } catch (error) {
+
+            console.error(
+                `[Window Manager] Screenshot binding restore failed: ${error}`
+            );
+        }
+    }
+
+
+    async _open_pointer_screenshot() {
+
+        const ui =
+            Main.screenshotUI;
+
+        const lm =
+            Main.layoutManager;
+
+        // Preserve native behavior while locked,
+        // recording or already opening.
+
+        if (
+            !ui ||
+            Main.sessionMode.isLocked ||
+            ui.visible ||
+            ui._openingCoroutineInProgress ||
+            ui._screencastInProgress ||
+            this._pointer_screenshot
+        ) {
+            Screenshot.showScreenshotUI();
+
+            return;
+        }
+
+        let state = null;
+
+        try {
+
+            const [x, y] =
+                global.get_pointer();
+
+            const monitor =
+                lm.findMonitorForPoint(
+                    x,
+                    y
+                );
+
+            const constraint = ui._primaryMonitorBin
+                ?.get_constraints().find(
+                    item =>
+                        item.primary === true &&
+                        'index' in item
+                );
+
+            const area =
+                ui._areaSelector;
+
+            const screens =
+                ui._screenSelectors;
+
+            const windows =
+                ui._windowSelectors;
+
+            if (
+                !monitor ||
+                !constraint ||
+                !area ||
+                typeof area.getGeometry !== 'function' ||
+                typeof area._updateSelectionRect !== 'function' ||
+                !screens?.[monitor.index] ||
+                !windows?.[monitor.index]
+            ) {
+                Screenshot.showScreenshotUI();
+
+                return;
+            }
+
+            state = {
+                ui,
+
+                constraint,
+
+                area,
+
+                monitors: [...lm.monitors],
+
+                screens,
+
+                windows,
+
+                previous_screen:
+                    screens.find(selector => selector.checked),
+
+                previous_area: {
+                    _startX: area._startX,
+
+                    _startY: area._startY,
+
+                    _lastX: area._lastX,
+
+                    _lastY: area._lastY,
+                },
+
+                previous_styles: windows.map(
+                    (selector, index) =>
+
+                        typeof selector.has_style_pseudo_class === 'function'
+
+                            ? selector.has_style_pseudo_class(
+                                'primary-monitor'
+                            )
+
+                            : index === lm.primaryIndex
+                ),
+
+                signals: [],
+            };
+
+            this._pointer_screenshot = state;
+
+            // Restore after Screenshot closes.
+
+            state.signals.push([
+                ui,
+
+                ui.connect('closed', () => {
+
+                    if (this._pointer_screenshot === state)
+                        this._restore_pointer_screenshot();
+                }),
+            ]);
+
+            // Handle monitor configuration changes.
+
+            state.signals.push([
+                lm,
+
+                lm.connect('monitors-changed', () => {
+
+                    if (this._pointer_screenshot === state)
+                        this._restore_pointer_screenshot();
+                }),
+            ]);
+
+            // Move native screenshot toolbar and close button.
+
+            constraint.index =
+                monitor.index;
+
+            // Update window-selection layout.
+
+            windows.forEach((selector, index) => {
+
+                if (index === monitor.index) {
+
+                    selector.add_style_pseudo_class(
+                        'primary-monitor'
+                    );
+
+                } else {
+
+                    selector.remove_style_pseudo_class(
+                        'primary-monitor'
+                    );
+                }
+            });
+
+            // Select monitor containing the pointer.
+
+            screens[monitor.index].checked = true;
+
+            // Preserve existing region only when entirely
+            // contained within the target monitor.
+
+            const [ax, ay, aw, ah] =
+                area.getGeometry();
+
+            if (
+                ax < monitor.x ||
+                ay < monitor.y ||
+                ax + aw > monitor.x + monitor.width ||
+                ay + ah > monitor.y + monitor.height ||
+                aw <= 0 ||
+                ah <= 0
+            ) {
+                // Native GNOME default selection geometry,
+                // centered on the target monitor.
+
+                area._startX =
+                    monitor.x +
+                    Math.floor(monitor.width * 3 / 8);
+
+                area._startY =
+                    monitor.y +
+                    Math.floor(monitor.height * 3 / 8);
+
+                area._lastX =
+                    monitor.x +
+                    Math.floor(monitor.width * 5 / 8) - 1;
+
+                area._lastY =
+                    monitor.y +
+                    Math.floor(monitor.height * 5 / 8) - 1;
+
+                area._updateSelectionRect();
+            }
+
+            console.log(
+                `[Window Manager] Pointer screenshot: monitor ${monitor.index}`
+            );
+
+        } catch (error) {
+
+            this._restore_pointer_screenshot(true);
+
+            console.warn(
+                `[Window Manager] Screenshot layout unavailable: ${error}`
+            );
+
+            Screenshot.showScreenshotUI();
+
+            return;
+        }
+
+        try {
+
+            // Open the original GNOME Screenshot UI.
+
+            await ui.open();
+
+            if (
+                this._pointer_screenshot === state &&
+                !ui.visible
+            )
+                this._restore_pointer_screenshot(true);
+
+        } catch (error) {
+
+            if (this._pointer_screenshot === state)
+                this._restore_pointer_screenshot(true);
+
+            throw error;
+        }
+    }
+
+
+    _restore_pointer_screenshot(restore_selection = false) {
+
+        const state =
+            this._pointer_screenshot;
+
+        if (!state)
+            return;
+
+        this._pointer_screenshot = null;
+
+        // Disconnect temporary signals.
+
+        for (const [object, id] of state.signals) {
+
+            try {
+
+                object.disconnect(id);
+
+            } catch (error) {
+
+                console.warn(
+                    `[Window Manager] Screenshot signal cleanup: ${error}`
+                );
+            }
+        }
+
+        const restore = callback => {
+
+            try {
+
+                callback();
+
+            } catch (error) {
+
+                console.warn(
+                    `[Window Manager] Screenshot layout restore: ${error}`
+                );
+            }
+        };
+
+        // Restore native toolbar position.
+
+        restore(() => {
+
+            state.constraint.primary = true;
+        });
+
+        const monitors =
+            Main.layoutManager.monitors;
+
+        const same_layout =
+            monitors.length === state.monitors.length &&
+            monitors.every(
+                (monitor, index) =>
+                    monitor === state.monitors[index]
+            );
+
+        // Avoid accessing destroyed selectors
+        // after monitor configuration changes.
+
+        if (same_layout) {
+
+            if (state.ui._windowSelectors === state.windows) {
+
+                state.windows.forEach((selector, index) => {
+
+                    restore(() => {
+
+                        if (state.previous_styles[index]) {
+
+                            selector.add_style_pseudo_class(
+                                'primary-monitor'
+                            );
+
+                        } else {
+
+                            selector.remove_style_pseudo_class(
+                                'primary-monitor'
+                            );
+                        }
+                    });
+                });
+            }
+
+            // Roll back selection only if opening failed.
+            // Preserve native last-selection behavior
+            // after a normal close.
+
+            if (restore_selection) {
+
+                restore(() => {
+
+                    if (
+                        state.ui._screenSelectors === state.screens &&
+                        state.previous_screen
+                    )
+                        state.previous_screen.checked = true;
+                });
+
+                restore(() => {
+
+                    if (state.ui._areaSelector === state.area) {
+
+                        Object.assign(
+                            state.area,
+                            state.previous_area
+                        );
+
+                        state.area._updateSelectionRect();
+                    }
+                });
+            }
+        }
+
+        console.log(
+            '[Window Manager] Pointer screenshot restored'
         );
     }
 }

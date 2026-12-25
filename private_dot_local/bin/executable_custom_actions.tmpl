@@ -214,47 +214,33 @@ clipboard_menu() {
 
 
 keybindings_help() {
-
     local shortcuts
 
-    shortcuts=$(cat <<'EOF'
-{{- range $group, $actions := .keybindings -}}
-{{- range $action, $config := $actions -}}
-
-    {{- $modifiers := list -}}
-
-    {{- range $modifier := $config.modifiers -}}
-        {{- $modifiers = append $modifiers (title $modifier) -}}
-    {{- end -}}
-
-    {{- if hasKey $config "key_range" -}}
-
-        {{- $start := int (index $config.key_range 0) -}}
-        {{- $end := int (index $config.key_range 1) -}}
-
-        {{- range $number := untilStep $start (int (add1 $end)) 1 -}}
-
-            {{- $name := printf "%s_%d" $action $number -}}
-            {{- $keys := append $modifiers (printf "%d" $number) -}}
-
-            {{- printf "\n%-30s %s" (title (replace "_" " " $name)) (join " + " $keys) -}}
-
-        {{- end -}}
-
-    {{- else -}}
-
-        {{- $keys := append $modifiers (title $config.key) -}}
-
-        {{- printf "\n%-30s %s" (title (replace "_" " " $action)) (join " + " $keys) -}}
-
-    {{- end -}}
-
-{{- end -}}
+    shortcuts=$(cat <<'EOF_HELP'
+{{- $rows := list }}
+{{- range $group, $actions := .keybindings }}
+{{- range $action, $config := $actions }}
+{{- $keys := list }}
+{{- range $modifier := $config.modifiers }}
+{{- $keys = append $keys (title $modifier) }}
 {{- end }}
-EOF
+{{- if hasKey $config "key_range" }}
+{{- $start := index $config.key_range 0 }}
+{{- $end := index $config.key_range 1 }}
+{{- $keys = append $keys (printf "%v -> %v" $start $end) }}
+{{- else }}
+{{- $keys = append $keys (title (printf "%v" $config.key)) }}
+{{- end }}
+{{- $name := title (replace "_" " " $action) }}
+{{- $rows = append $rows (printf "%-30s %s" $name (join " + " $keys)) }}
+{{- end }}
+{{- end }}
+{{- printf "\n%s" (join "\n" $rows) }}
+EOF_HELP
     )
 
     printf '%s\n' "$shortcuts" |
+        awk 'NF' |
         show_menu \
             -dmenu \
             -i \
@@ -265,8 +251,19 @@ EOF
                     width: 680px;
                 }
 
+                mainbox {
+                    children: [inputbar, listview];
+                    spacing: 6px;
+                }
+
                 listview {
-                    lines: 10;
+                    lines: 12;
+                    columns: 1;
+                    fixed-height: false;
+                    dynamic: true;
+                    spacing: 2px;
+                    padding: 0px;
+                    margin: 0px;
                 }
 
                 entry {
@@ -275,10 +272,14 @@ EOF
 
                 element {
                     children: [element-text];
+                    padding: 5px 8px;
+                    margin: 0px;
                 }
 
                 element-text {
                     font: "Monospace 12";
+                    horizontal-align: 0.0;
+                    vertical-align: 0.5;
                 }
             ' > /dev/null
 }
